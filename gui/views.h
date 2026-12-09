@@ -55,12 +55,13 @@ void orb(Painter &p, D2D1_POINT_2F centre, float radius, OrbState s, double t);
 // The last minute of traffic, download over upload, scaled to its peak
 void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f);
 
-// The peers, a row each.  Up to FEW all show their details; more, one at
+// The peers, a row each.  Up to @few all show their details; more, one at
 // a time, opened with a click.  It scrolls when it does not fit.
 class PeerList {
 public:
-	static constexpr size_t FEW = 3;
 	static constexpr float ROW = 34.0f;
+	// up to this many peers all show their details at first
+	size_t few = 3;
 
 	void draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const Fonts &f);
 	// The height that shows every row, as of the last draw
@@ -72,21 +73,35 @@ public:
 	// The full DNS of the row whose DNS line is at @pt, if it was cut short
 	std::string tooltip(D2D1_POINT_2F pt) const;
 
+	// Every row, as of the last draw: for keyboard focus and screen readers.
+	// A row out of sight has an empty rect.
+	struct Hit {
+		D2D1_RECT_F row, dns;
+		std::string name, dns_full;
+		std::string summary; // what it says, in words
+		bool open;
+	};
+	const std::vector<Hit> &rows() const { return hits_; }
+	// Open or close the row of peer @name
+	void toggle(const std::string &name);
+	// Scroll the row of peer @name into sight, at the next draw
+	void reveal(const std::string &name) { reveal_ = name; }
+
 private:
 	bool expanded(const model::Peer &p) const;
 	// a row's details: where, its addresses, its DNS (cut to fit)
 	std::string details(Painter &p, const model::Peer &peer, const Fonts &f, float width,
 			    float *height, bool *cut) const;
+	// a row in words
+	std::string said(Painter &p, const model::Peer &peer, const std::string &active,
+			 const Fonts &f, float width, bool open) const;
 
-	struct Hit {
-		D2D1_RECT_F row, dns;
-		std::string name, dns_full;
-	};
 	std::vector<Hit> hits_;
 	size_t count_ = 0;
 	std::string open_;              // the one open, among many
 	std::set<std::string> closed_; // the ones closed, among few
 	float scroll_ = 0, content_ = 0;
+	std::string reveal_;
 };
 
 } // namespace views

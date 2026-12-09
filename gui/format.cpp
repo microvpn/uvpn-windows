@@ -110,13 +110,13 @@ std::string name(const model::Peer &p, const std::string &active)
 
 std::string tag(const model::Peer &p)
 {
-	if (p.redirect)
-		return "FULL TUNNEL";
-	if (!p.domains.empty())
-		return "SPLIT DNS";
 	if (p.kind == "mesh")
 		return "MESH";
-	return {};
+	if (p.redirect)
+		return "FULL TUNNEL";
+	// a server up that carries its own networks only; what it does for DNS
+	// is in its details
+	return p.state == "up" ? "SPLIT TUNNEL" : "";
 }
 
 std::string state(const model::Peer &p)
@@ -128,6 +128,17 @@ std::string state(const model::Peer &p)
 	if (p.state == "waiting")
 		return "waiting";
 	return p.state;
+}
+
+std::string banner(const model::Model &m)
+{
+	std::string s;
+	for (auto &p : m.peers)
+		if (p.redirect && p.state == "up")
+			s = "Full tunnel via " + name(p, m.active);
+	if (m.dns_block)
+		s += (s.empty() ? "" : " \xc2\xb7 ") + std::string("DNS locked to the tunnel");
+	return s;
 }
 
 std::vector<const model::Peer *> sorted(const std::vector<model::Peer> &peers)

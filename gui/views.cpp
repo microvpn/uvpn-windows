@@ -200,7 +200,7 @@ void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f)
 
 bool PeerList::expanded(const model::Peer &p) const
 {
-	return count_ <= FEW ? !closed_.count(p.name) : p.name == open_;
+	return count_ <= few ? !closed_.count(p.name) : p.name == open_;
 }
 
 std::string PeerList::details(Painter &p, const model::Peer &peer, const Fonts &f, float width,
@@ -244,6 +244,20 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 		content_ += h;
 	}
 	float visible = area.bottom - area.top;
+	if (!reveal_.empty()) {
+		float top = 0;
+		for (size_t i = 0; i < peers.size(); i++) {
+			if (peers[i]->name == reveal_) {
+				if (top < scroll_)
+					scroll_ = top;
+				else if (top + heights[i] > scroll_ + visible)
+					scroll_ = top + heights[i] - visible;
+				break;
+			}
+			top += heights[i];
+		}
+		reveal_.clear();
+	}
 	scroll_ = std::max(0.0f, std::min(scroll_, content_ - visible));
 	if (peers.empty())
 		return;
@@ -256,12 +270,17 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 	for (size_t i = 0; i < peers.size(); i++) {
 		const model::Peer &peer = *peers[i];
 		float h = heights[i];
+		bool open = expanded(peer), up = peer.state == "up";
+		bool shown = y + ROW > area.top && y < area.bottom;
+		Hit hit{shown ? D2D1::RectF(x, std::max(y, area.top), area.right,
+					     std::min(y + ROW, area.bottom))
+			      : D2D1::RectF(0, 0, 0, 0),
+			{}, peer.name, {}, said(p, peer, m.active, f, text_w, open), open};
 		if (y + h < area.top || y > area.bottom) {
+			hits_.push_back(hit);
 			y += h;
 			continue;
 		}
-		bool open = expanded(peer), up = peer.state == "up";
-		Hit hit{D2D1::RectF(x, y, area.right, y + ROW), {}, peer.name, {}};
 		if (open)
 			p.dc()->FillRectangle(D2D1::RectF(x, y, area.right, y + h), p.brush(0xffffff, 0.035f));
 		if (i)
@@ -329,17 +348,59 @@ bool inside(const D2D1_RECT_F &r, D2D1_POINT_2F pt)
 bool PeerList::click(D2D1_POINT_2F pt)
 {
 	for (auto &h : hits_) {
-		if (!inside(h.row, pt))
-			continue;
-		if (count_ <= FEW) {
-			if (!closed_.erase(h.name))
-				closed_.insert(h.name);
-		} else {
-			open_ = open_ == h.name ? "" : h.name;
+		if (inside(h.row, pt)) {
+			toggle(h.name);
+			return true;
 		}
-		return true;
 	}
 	return false;
+}
+
+std::string PeerList::said(Painter &p, const model::Peer &peer, const std::string &active,
+			   const Fonts &f, float width, bool open) const
+{
+	std::string s = format::name(peer, active);
+	if (!format::tag(peer).empty())
+		s += ", " + format::tag(peer);
+	s += peer.state == "up" ? ", down " + format::rate(peer.rate.rx) + ", up " + format::rate(peer.rate.tx)
+				: ", " + format::state(peer);
+	if (!open)
+		return s + ", collapsed";
+	float dh;
+	bool cut;
+	std::string t = details(p, peer, f, width, &dh, &cut);
+	// lines and the gaps between fields become commas
+	s += ", ";
+	for (size_t i = 0; i < t.size(); i++) {
+		if (t[i] == '\n' || (t[i] == ' ' && i + 1 < t.size() && t[i + 1] == ' ')) {
+			while (i + 1 < t.size() && (t[i + 1] == ' ' || t[i + 1] == '\n'))
+				i++;
+			s += ", ";
+		} else {
+			s += t[i];
+		}
+	}
+	if (cut) {
+		// the DNS, all of it
+		std::string full;
+		for (char c : format::dns_full(peer))
+			if (c == '\n')
+				full += ", ";
+			else if (c != ' ' || (!full.empty() && full.back() != ' '))
+				full += c;
+		s = s.substr(0, s.rfind(", DNS ")) + ", DNS " + full;
+	}
+	return s;
+}
+
+void PeerList::toggle(const std::string &name)
+{
+	if (count_ <= few) {
+		if (!closed_.erase(name))
+			closed_.insert(name);
+	} else {
+		open_ = open_ == name ? "" : name;
+	}
 }
 
 std::string PeerList::tooltip(D2D1_POINT_2F pt) const

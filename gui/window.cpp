@@ -1,0 +1,756 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#include "window.h"
+
+#include <commctrl.h>
+#include <windowsx.h>
+
+#include <algorithm>
+#include <memory>
+#include <cmath>
+
+#include "format.h"
+#include "util.h"
+
+using util::widen;
+
+namespace window {
+
+namespace col = canvas::colour;
+
+namespace {
+
+constexpr wchar_t CLASS[] = L"uvpn-window";
+constexpr float WIDTH = 480, MIN_HEIGHT = 380, M = 24; // DIPs
+constexpr UINT_PTR TIMER_ANIMATE = 1;
+constexpr float PROFILE_ROW = 40;
+// from a screen reader: lParam is a new std::string, the key to invoke
+constexpr UINT WM_INVOKE = WM_APP + 20;
+
+// a profile row's remove (x)
+D2D1_RECT_F x_rect(float W, float top)
+{
+	return D2D1::RectF(W - M - 38, top + 6, W - M - 10, top + PROFILE_ROW - 6);
+}
+
+bool inside(const D2D1_RECT_F &r, D2D1_POINT_2F p)
+{
+	return p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
+}
+
+// The window's outer size for a client area of @w x @h DIPs
+SIZE outer(HWND w, float cw, float ch)
+{
+	UINT dpi = GetDpiForWindow(w);
+	RECT r = {0, 0, MulDiv((int)ceilf(cw), dpi, 96), MulDiv((int)ceilf(ch), dpi, 96)};
+	AdjustWindowRectExForDpi(&r, (DWORD)GetWindowLongPtrW(w, GWL_STYLE), FALSE,
+				 (DWORD)GetWindowLongPtrW(w, GWL_EXSTYLE), dpi);
+	return {r.right - r.left, r.bottom - r.top};
+}
+
+} // namespace
+
+bool Window::create(HINSTANCE inst, const model::Model *m, Actions actions, HICON icons[6])
+{
+	m_ = m;
+	actions_ = std::move(actions);
+	icons_ = icons;
+
+	WNDCLASSEXW wc = {sizeof(wc)};
+	wc.lpfnWndProc = proc;
+	wc.hInstance = inst;
+	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+	wc.hIcon = icons[5];
+	wc.hIconSm = icons[2];
+	wc.lpszClassName = CLASS;
+	wc.style = CS_DBLCLKS; // a profile double-clicked connects
+	RegisterClassExW(&wc);
+	UINT dpi = GetDpiForSystem();
+	w_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, L"uvpn",
+			     WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
+			     MulDiv((int)WIDTH + 16, dpi, 96), MulDiv(700, dpi, 96), nullptr, nullptr,
+			     inst, this);
+	if (!w_)
+		return false;
+
+	// the full DNS of a peer, where its line is cut short
+	tip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX, 0, 0,
+			       0, 0, w_, nullptr, inst, nullptr);
+	TTTOOLINFOW ti = {sizeof(ti)};
+	ti.uFlags = TTF_IDISHWND | TTF_TRACK | TTF_ABSOLUTE;
+	ti.hwnd = w_;
+	ti.uId = (UINT_PTR)w_;
+	ti.lpszText = (wchar_t *)L"";
+	SendMessageW(tip_, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+	SendMessageW(tip_, TTM_SETMAXTIPWIDTH, 0, 600);
+	return true;
+}
+
+LRESULT CALLBACK Window::proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
+{
+	if (msg == WM_NCCREATE) {
+		auto *self = (Window *)((CREATESTRUCTW *)lp)->lpCreateParams;
+		self->w_ = w;
+		SetWindowLongPtrW(w, GWLP_USERDATA, (LONG_PTR)self);
+	}
+	auto *self = (Window *)GetWindowLongPtrW(w, GWLP_USERDATA);
+	return self ? self->handle(msg, wp, lp) : DefWindowProcW(w, msg, wp, lp);
+}
+
+void Window::show()
+{
+	if (!IsWindowVisible(w_)) {
+		canvas_.redraw(); // measured before it shows
+		fit();
+	}
+	ShowWindow(w_, IsIconic(w_) ? SW_RESTORE : SW_SHOW);
+	SetForegroundWindow(w_);
+	SetTimer(w_, TIMER_ANIMATE, 33, nullptr);
+}
+
+void Window::changed()
+{
+	// the title bar's icon, as the tray's
+	int icon = m_->state == "connected" ? 2 : m_->state == "disconnected" ? 0 : 1;
+	if (icon != icon_) {
+		icon_ = icon;
+		SendMessageW(w_, WM_SETICON, ICON_BIG, (LPARAM)icons_[3 + icon]);
+		SendMessageW(w_, WM_SETICON, ICON_SMALL, (LPARAM)icons_[icon]);
+	}
+	if (!IsWindowVisible(w_) || IsIconic(w_))
+		return;
+	canvas_.redraw();
+	fit();
+	// a screen reader says the new state
+	for (auto &i : items_)
+		if (i.key == "state" && i.name != spoken_) {
+			if (!spoken_.empty())
+				a11y::text_changed(uia_, i.key);
+			spoken_ = i.name;
+		}
+}
+
+void Window::focus(const std::string &key)
+{
+	focus_ = key; // a copy: @key may be in items_, which the redraw remakes
+	focus_ring_ = true;
+	if (focus_.rfind("peer:", 0) == 0)
+		list_.reveal(focus_.substr(5));
+	canvas_.redraw();
+	a11y::focus_changed(uia_, focus_);
+}
+
+void Window::invoke(const std::string &key)
+{
+	PostMessageW(w_, WM_INVOKE, 0, (LPARAM) new std::string(key));
+}
+
+std::string Window::key(const Button &b)
+{
+	switch (b.id) {
+	case PRIMARY:
+		return "primary";
+	case LOG:
+		return "log";
+	case ADD:
+		return "add";
+	case SELECT:
+		return "select:" + b.profile;
+	case REMOVE:
+		return "remove:" + b.profile;
+	}
+	return {};
+}
+
+// What a click on @key does
+void Window::activate(const std::string &key)
+{
+	bool idle = m_->state == "disconnected";
+	if (key.rfind("peer:", 0) == 0) {
+		list_.toggle(key.substr(5));
+		changed();
+		return;
+	}
+	if (key.rfind("remove:", 0) == 0) {
+		if (idle)
+			actions_.remove_profile(key.substr(7));
+		return;
+	}
+	for (auto &b : buttons_)
+		if (b.enabled && Window::key(b) == key) {
+			press(b);
+			return;
+		}
+}
+
+// Tab: the next (+1) or previous (-1) of what can be clicked
+void Window::tab(int step)
+{
+	std::vector<const a11y::Item *> f;
+	for (auto &i : items_)
+		if (i.focusable)
+			f.push_back(&i);
+	if (f.empty())
+		return;
+	int n = (int)f.size(), at = -1;
+	for (int i = 0; i < n; i++)
+		if (f[i]->key == focus_)
+			at = i;
+	if (!focus_ring_ && at >= 0)
+		step = 0; // shown where it is first
+	int next = at < 0 ? (step > 0 ? 0 : n - 1) : (at + step + n) % n;
+	focus(f[next]->key);
+}
+
+std::string Window::profile() const
+{
+	auto has = [&](const std::string &p) {
+		return std::find(m_->profiles.begin(), m_->profiles.end(), p) != m_->profiles.end();
+	};
+	if (!m_->active.empty() && m_->state != "disconnected")
+		return m_->active;
+	if (!chosen_.empty() && has(chosen_))
+		return chosen_;
+	if (!m_->active.empty() && has(m_->active))
+		return m_->active;
+	return m_->profiles.empty() ? std::string() : m_->profiles[0];
+}
+
+// The height to what it shows: when that changes, unless the user chose a
+// height (until the peers change); within the monitor's work area
+void Window::fit()
+{
+	if (m_->peers.size() != fitted_) {
+		fitted_ = m_->peers.size();
+		user_sized_ = false;
+	}
+	if (user_sized_ || moving_ || want_ <= 0)
+		return;
+	RECT wr;
+	GetWindowRect(w_, &wr);
+	SIZE s = outer(w_, WIDTH, std::max(want_, MIN_HEIGHT));
+	MONITORINFO mi = {sizeof(mi)};
+	GetMonitorInfoW(MonitorFromWindow(w_, MONITOR_DEFAULTTONEAREST), &mi);
+	// at most the screen's height: then it scrolls
+	int h = std::min((int)s.cy, (int)(mi.rcWork.bottom - mi.rcWork.top));
+	if (abs((wr.bottom - wr.top) - h) <= 1)
+		return;
+	int top = std::max((int)mi.rcWork.top, std::min((int)wr.top, (int)mi.rcWork.bottom - h));
+	SetWindowPos(w_, nullptr, wr.left, top, s.cx, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// ---------------------------------------------------------------------
+// Drawing
+
+void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
+{
+	views::Painter p(canvas_, dc);
+	const model::Model &m = *m_;
+	auto &f = fonts_;
+	float W = sz.width, cw = W - 2 * M;
+	bool idle = m.state == "disconnected", up = m.state == "connected";
+	// centred; what is under way ("Connecting\xe2\x80\xa6") with dots that come
+	// and go, its place kept as they do
+	auto say = [&](const std::string &t, IDWriteTextFormat *fmt, D2D1_RECT_F r, UINT32 c,
+		       float a) {
+		const std::string ell = "\xe2\x80\xa6";
+		bool busy = (m.state == "connecting" || m.state == "disconnecting") &&
+			    t.size() > ell.size() && t.compare(t.size() - ell.size(), ell.size(), ell) == 0;
+		if (!busy) {
+			p.text(t, fmt, r, c, a, DWRITE_TEXT_ALIGNMENT_CENTER);
+			return;
+		}
+		std::string base = t.substr(0, t.size() - ell.size());
+		std::wstring widest = widen(base + "...");
+		float w = 0;
+		Microsoft::WRL::ComPtr<IDWriteTextLayout> tl;
+		if (SUCCEEDED(canvas_.dwrite()->CreateTextLayout(widest.c_str(), (UINT32)widest.size(),
+								 fmt, r.right - r.left, 100, &tl))) {
+			DWRITE_TEXT_METRICS tm;
+			tl->GetMetrics(&tm);
+			w = tm.widthIncludingTrailingWhitespace;
+		}
+		int n = (int)(GetTickCount64() / 400 % 3) + 1;
+		float l = (r.left + r.right - w) / 2;
+		p.text(base + std::string(n, '.'), fmt, D2D1::RectF(l, r.top, r.right, r.bottom), c, a);
+	};
+	buttons_.clear();
+	items_.clear();
+
+	// the orb
+	float cy = M + 62;
+	views::orb(p, {W / 2, cy}, 46, views::orb_state(m), GetTickCount64() / 1000.0);
+	float y = cy + 66;
+
+	// the profile
+	std::string title;
+	if (!m.service_up)
+		title = "uvpn";
+	else if (m.profiles.empty())
+		title = "No profiles";
+	else
+		title = profile();
+	p.text(title, f.title.Get(), D2D1::RectF(M, y, W - M, y + 38), col::TEXT, 1,
+	       DWRITE_TEXT_ALIGNMENT_CENTER);
+	item(a11y::Item::TEXT, "title", title, D2D1::RectF(M, y, W - M, y + 38), false);
+	y += 40;
+
+	// its state
+	std::string sub;
+	if (!m.service_up)
+		sub = m.error.empty() ? "The uvpn service is not running" : m.error;
+	else if (idle)
+		sub = m.profiles.empty() ? "Add a profile to connect" : "Not connected";
+	else if (up)
+		sub = m.uptime < 0 ? "Connected" // a service from before uptime
+				   : "Connected  \xc2\xb7  " + format::duration(m.uptime);
+	else if (!m.auth_seq.empty())
+		sub = "Sign-in needed";
+	else
+		sub = m.state == "disconnecting" ? "Disconnecting\xe2\x80\xa6" : "Connecting\xe2\x80\xa6";
+	say(sub, f.body.Get(), D2D1::RectF(M, y, W - M, y + 20),
+	    !m.auth_seq.empty() ? col::WARN : col::TEXT_DIM, 1);
+	item(a11y::Item::TEXT, "state", sub, D2D1::RectF(M, y, W - M, y + 20), false, true);
+	y += 36;
+
+	// the one thing to do
+	std::string label;
+	bool enabled = m.service_up, accent = false;
+	if (!m.service_up)
+		label = "Connect";
+	else if (idle && m.profiles.empty())
+		label = "Add a profile\xe2\x80\xa6", accent = true;
+	else if (idle)
+		label = "Connect", accent = true;
+	else if (m.state == "disconnecting")
+		label = "Disconnecting\xe2\x80\xa6", enabled = false;
+	else if (up)
+		label = "Disconnect";
+	else
+		label = "Cancel";
+	float bw = 240;
+	D2D1_RECT_F br = D2D1::RectF((W - bw) / 2, y, (W + bw) / 2, y + 46);
+	buttons_.push_back({br, PRIMARY, enabled, {}});
+	item(a11y::Item::BUTTON, "primary", label, br, enabled);
+	items_.back().enabled = enabled;
+	D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(br, 23, 23);
+	bool on = hot(PRIMARY) && enabled;
+	if (accent) {
+		dc->FillRoundedRectangle(rr, p.brush(col::ACCENT, on ? 1 : 0.88f));
+		p.text(label, f.heading.Get(), D2D1::RectF(br.left, br.top + 11, br.right, br.bottom),
+		       0x0b1a13, 1, DWRITE_TEXT_ALIGNMENT_CENTER);
+	} else {
+		dc->FillRoundedRectangle(rr, p.brush(0xffffff, on ? 0.11f : 0.06f));
+		dc->DrawRoundedRectangle(rr, p.brush(0xffffff, 0.16f), 1);
+		say(label, f.heading.Get(), D2D1::RectF(br.left, br.top + 11, br.right, br.bottom),
+		    col::TEXT, enabled ? 1 : 0.45f);
+	}
+	y += 46 + 26;
+
+	// the profiles, while disconnected
+	if (idle && m.service_up && !m.profiles.empty())
+		y = profiles(p, y, W);
+
+	// the traffic, while connected
+	if (up) {
+		float half = (cw - 12) / 2;
+		struct {
+			const char *label;
+			UINT32 c;
+			double rate;
+			uint64_t total;
+			float x;
+		} tiles[] = {{"DOWNLOAD", col::DOWNLOAD, m.rate.rx, m.rx, M},
+			     {"UPLOAD", col::UPLOAD, m.rate.tx, m.tx, M + half + 12}};
+		for (auto &t : tiles) {
+			p.card(D2D1::RectF(t.x, y, t.x + half, y + 64));
+			std::string what = t.c == col::DOWNLOAD ? "Download " : "Upload ";
+			item(a11y::Item::TEXT, t.c == col::DOWNLOAD ? "download" : "upload",
+			     what + format::rate(t.rate) + ", " + format::bytes(t.total) + " this session",
+			     D2D1::RectF(t.x, y, t.x + half, y + 64), false);
+			p.text(t.label, f.label.Get(), D2D1::RectF(t.x + 14, y + 10, t.x + half, y + 30), t.c,
+			       0.9f);
+			p.text(format::rate(t.rate), f.heading.Get(),
+			       D2D1::RectF(t.x + 14, y + 26, t.x + half, y + 60), col::TEXT);
+			p.text(format::bytes(t.total), f.body.Get(),
+			       D2D1::RectF(t.x + 14, y + 30, t.x + half - 14, y + 60), col::TEXT_DIM, 1,
+			       DWRITE_TEXT_ALIGNMENT_TRAILING);
+		}
+		y += 76;
+		views::graph(p, D2D1::RectF(M, y, W - M, y + 150), m, f);
+		item(a11y::Item::TEXT, "graph",
+		     "Traffic in the last 60 seconds: peak download " + format::rate(m.peak.rx) +
+			     ", peak upload " + format::rate(m.peak.tx),
+		     D2D1::RectF(M, y, W - M, y + 150), false);
+		y += 172;
+	}
+
+	// the peers
+	float log_h = 46;
+	if (!m.peers.empty()) {
+		p.text("PEERS  " + std::to_string(m.peers_up()) + " / " + std::to_string(m.peers.size()) +
+			       " UP",
+		       f.label.Get(), D2D1::RectF(M + 2, y, M + 200, y + 20), col::TEXT_DIM, 0.8f);
+		if (m.dns_block && up) {
+			auto d = p.diamond({W - M - 150, y + 7}, 4);
+			if (d)
+				dc->FillGeometry(d.Get(), p.brush(col::ACCENT));
+			p.text("DNS outside tunnel blocked", f.label.Get(),
+			       D2D1::RectF(W - M - 220, y, W - M, y + 20), col::ACCENT, 0.9f,
+			       DWRITE_TEXT_ALIGNMENT_TRAILING);
+		}
+		item(a11y::Item::TEXT, "peers",
+		     "Peers: " + std::to_string(m.peers_up()) + " of " + std::to_string(m.peers.size()) +
+			     " up" + (m.dns_block && up ? ", DNS outside the tunnel blocked" : ""),
+		     D2D1::RectF(M, y, W - M, y + 20), false);
+		y += 22;
+		list_.draw(p, D2D1::RectF(M, y, W - M, std::max(sz.height - log_h, y + views::PeerList::ROW)),
+			   m, f);
+		for (auto &r : list_.rows())
+			item(a11y::Item::LIST_ITEM, "peer:" + r.name,
+			     r.summary, r.row);
+		want_ = y + list_.content_height() + log_h;
+	} else {
+		want_ = y + log_h - 12;
+	}
+
+	// the log
+	D2D1_RECT_F lr = D2D1::RectF(W / 2 - 60, sz.height - 38, W / 2 + 60, sz.height - 10);
+	buttons_.push_back({lr, LOG, true, {}});
+	if (hot(LOG))
+		dc->FillRoundedRectangle(D2D1::RoundedRect(lr, 6, 6), p.brush(0xffffff, 0.06f));
+	p.text("Show log", f.body.Get(), D2D1::RectF(lr.left, lr.top + 5, lr.right, lr.bottom),
+	       col::TEXT_DIM, hot(LOG) ? 1 : 0.75f, DWRITE_TEXT_ALIGNMENT_CENTER);
+	item(a11y::Item::BUTTON, "log", "Show log", lr);
+
+	// where the keyboard is
+	if (focus_ring_ && GetFocus() == w_)
+		for (auto &i : items_)
+			if (i.key == focus_) {
+				D2D1_RECT_F r = {i.r.left - 2, i.r.top - 2, i.r.right + 2, i.r.bottom + 2};
+				float radius = i.key == "primary" ? 25.0f : 8.0f;
+				dc->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius),
+							 p.brush(col::TEXT), 2);
+			}
+}
+
+void Window::item(a11y::Item::Role role, const std::string &key, const std::string &name,
+		  D2D1_RECT_F r, bool focusable, bool live)
+{
+	items_.push_back({role, key, name, r, focusable, live});
+}
+
+// A row each: the logo, lit for the one Connect connects, its name, a remove (x)
+// while the mouse is on it; then a row to add one.  Returns the y below.
+float Window::profiles(views::Painter &p, float y, float W)
+{
+	const model::Model &m = *m_;
+	auto &f = fonts_;
+	ID2D1DeviceContext *dc = p.dc();
+	std::string cur = profile();
+	p.text("PROFILES", f.label.Get(), D2D1::RectF(M + 2, y, W - M, y + 20), col::TEXT_DIM, 0.8f);
+	y += 22;
+	size_t n = m.profiles.size() + 1;
+	p.card(D2D1::RectF(M, y, W - M, y + n * PROFILE_ROW));
+	for (size_t i = 0; i < n; i++) {
+		float top = y + i * PROFILE_ROW, mid = top + PROFILE_ROW / 2;
+		D2D1_RECT_F row = D2D1::RectF(M, top, W - M, top + PROFILE_ROW);
+		if (i)
+			dc->DrawLine({M + 12, top}, {W - M - 12, top}, p.brush(0xffffff, 0.06f), 1);
+		if (i == m.profiles.size()) {
+			// add one
+			buttons_.push_back({row, ADD, true, {}});
+			item(a11y::Item::BUTTON, "add", "Add a profile", row);
+			if (hot(ADD))
+				dc->FillRectangle(row, p.brush(0xffffff, 0.04f));
+			dc->DrawLine({M + 14, mid}, {M + 24, mid}, p.brush(col::ACCENT), 1.6f);
+			dc->DrawLine({M + 19, mid - 5}, {M + 19, mid + 5}, p.brush(col::ACCENT), 1.6f);
+			p.text("Add a profile\xe2\x80\xa6", f.body.Get(),
+			       D2D1::RectF(M + 36, top + 11, W - M, top + PROFILE_ROW), col::ACCENT);
+			continue;
+		}
+		const std::string &name = m.profiles[i];
+		bool sel = name == cur;
+		bool keyed = focus_ring_ && (focus_ == "select:" + name || focus_ == "remove:" + name);
+		bool over = hot(SELECT, name) || hot(REMOVE, name) || keyed;
+		item(a11y::Item::LIST_ITEM, "select:" + name, name + (sel ? ", selected" : ""), row);
+		// a screen reader finds it while it is not shown, too
+		item(a11y::Item::BUTTON, "remove:" + name, "Remove " + name,
+		     over ? x_rect(W, top) : D2D1::RectF(0, 0, 0, 0));
+		// the remove first: it wins over the row it is on
+		D2D1_RECT_F x = x_rect(W, top);
+		if (over) {
+			buttons_.push_back({x, REMOVE, true, name});
+			dc->FillRectangle(row, p.brush(0xffffff, 0.04f));
+			if (hot(REMOVE, name))
+				dc->FillRoundedRectangle(D2D1::RoundedRect(x, 6, 6), p.brush(0xffffff, 0.08f));
+			float cx = (x.left + x.right) / 2;
+			dc->DrawLine({cx - 4.5f, mid - 4.5f}, {cx + 4.5f, mid + 4.5f},
+				     p.brush(col::TEXT_DIM), 1.4f);
+			dc->DrawLine({cx - 4.5f, mid + 4.5f}, {cx + 4.5f, mid - 4.5f},
+				     p.brush(col::TEXT_DIM), 1.4f);
+		}
+		buttons_.push_back({row, SELECT, true, name});
+		// the logo, small: lit for the one Connect connects
+		if (sel && !over)
+			dc->FillRectangle(row, p.brush(0xffffff, 0.04f));
+		auto outer = p.diamond({M + 19, mid}, 7.5f), inner = p.diamond({M + 19, mid}, 3.2f);
+		if (outer && inner) {
+			dc->DrawGeometry(outer.Get(), p.brush(sel ? col::ACCENT : col::TEXT_DIM, sel ? 1 : 0.5f),
+					 1.5f);
+			if (sel)
+				dc->FillGeometry(inner.Get(), p.brush(col::DOWNLOAD));
+		}
+		p.text(name, f.body.Get(), D2D1::RectF(M + 36, top + 11, W - M - 44, top + PROFILE_ROW),
+		       sel ? col::TEXT : col::TEXT_DIM);
+	}
+	return y + n * PROFILE_ROW + 22;
+}
+
+// ---------------------------------------------------------------------
+// Input
+
+D2D1_POINT_2F Window::dips(LPARAM lp) const
+{
+	float k = 96.0f / GetDpiForWindow(w_);
+	return {GET_X_LPARAM(lp) * k, GET_Y_LPARAM(lp) * k};
+}
+
+const Window::Button *Window::button_at(D2D1_POINT_2F pt) const
+{
+	for (auto &b : buttons_)
+		if (b.enabled && inside(b.r, pt))
+			return &b;
+	return nullptr;
+}
+
+bool Window::hot(int id, const std::string &profile) const
+{
+	return hover_ == id && hover_profile_ == profile;
+}
+
+void Window::select(int step)
+{
+	const auto &ps = m_->profiles;
+	if (m_->state != "disconnected" || ps.empty())
+		return;
+	auto it = std::find(ps.begin(), ps.end(), profile());
+	int i = it == ps.end() ? 0 : (int)(it - ps.begin());
+	i = (i + step + (int)ps.size()) % (int)ps.size();
+	chosen_ = ps[i];
+	changed();
+}
+
+// A copy: what it does redraws, which makes the buttons again
+void Window::press(Button b)
+{
+	const model::Model &m = *m_;
+	switch (b.id) {
+	case LOG:
+		actions_.show_log();
+		break;
+	case PRIMARY:
+		if (m.state == "disconnected" && m.profiles.empty())
+			actions_.add_profile();
+		else if (m.state == "disconnected")
+			actions_.connect(profile());
+		else if (m.state != "disconnecting")
+			actions_.disconnect();
+		break;
+	case SELECT:
+		chosen_ = b.profile;
+		break;
+	case REMOVE:
+		actions_.remove_profile(b.profile);
+		break;
+	case ADD:
+		actions_.add_profile();
+		break;
+	}
+	changed();
+}
+
+void Window::tooltip(LPARAM lp)
+{
+	std::wstring w = widen(list_.tooltip(dips(lp)));
+	if (w == tip_text_)
+		return;
+	tip_text_ = w;
+	TTTOOLINFOW ti = {sizeof(ti)};
+	ti.hwnd = w_;
+	ti.uId = (UINT_PTR)w_;
+	ti.lpszText = (wchar_t *)tip_text_.c_str();
+	SendMessageW(tip_, TTM_UPDATETIPTEXTW, 0, (LPARAM)&ti);
+	if (!w.empty()) {
+		POINT pt = {GET_X_LPARAM(lp) + 16, GET_Y_LPARAM(lp) + 16};
+		ClientToScreen(w_, &pt);
+		SendMessageW(tip_, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x, pt.y));
+	}
+	SendMessageW(tip_, TTM_TRACKACTIVATE, !w.empty(), (LPARAM)&ti);
+}
+
+LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
+{
+	switch (msg) {
+	case WM_GETOBJECT:
+		return a11y::get_object(this, &uia_, wp, lp);
+	case WM_INVOKE: {
+		std::unique_ptr<std::string> k((std::string *)lp);
+		activate(*k);
+		return 0;
+	}
+	case WM_SETFOCUS:
+	case WM_KILLFOCUS:
+		canvas_.redraw(); // the ring
+		return 0;
+	case WM_DESTROY:
+		a11y::disconnect(&uia_);
+		return 0;
+	case WM_CREATE:
+		canvas::use_mica(w_);
+		canvas_.attach(w_, [this](ID2D1DeviceContext *dc, D2D1_SIZE_F sz) { draw(dc, sz); });
+		fonts_.create(canvas_);
+		return 0;
+	case WM_TIMER:
+		canvas_.redraw(); // the orb's glow
+		return 0;
+	case WM_SIZE:
+		if (wp == SIZE_MINIMIZED) {
+			KillTimer(w_, TIMER_ANIMATE);
+			return 0;
+		}
+		if (IsWindowVisible(w_))
+			SetTimer(w_, TIMER_ANIMATE, 33, nullptr);
+		canvas_.resize();
+		return 0;
+	case WM_DPICHANGED: {
+		RECT *r = (RECT *)lp;
+		SetWindowPos(w_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+			     SWP_NOZORDER | SWP_NOACTIVATE);
+		canvas_.resize();
+		return 0;
+	}
+	case WM_GETMINMAXINFO: {
+		// a fixed width; the height from a minimum to the screen's
+		SIZE mn = outer(w_, WIDTH, MIN_HEIGHT);
+		auto *mm = (MINMAXINFO *)lp;
+		mm->ptMinTrackSize = {mn.cx, mn.cy};
+		mm->ptMaxTrackSize.x = mn.cx;
+		return 0;
+	}
+	case WM_SIZING:
+		sizing_ = true;
+		return TRUE;
+	case WM_ENTERSIZEMOVE:
+		moving_ = true;
+		return 0;
+	case WM_EXITSIZEMOVE:
+		user_sized_ |= sizing_;
+		sizing_ = moving_ = false;
+		fit();
+		return 0;
+	case WM_PAINT:
+		ValidateRect(w_, nullptr);
+		canvas_.redraw();
+		return 0;
+	case WM_MOUSEMOVE: {
+		const Button *b = button_at(dips(lp));
+		int id = b ? b->id : -1;
+		std::string whose = b ? b->profile : std::string();
+		if (id != hover_ || whose != hover_profile_) {
+			hover_ = id;
+			hover_profile_ = whose;
+			canvas_.redraw();
+		}
+		tooltip(lp);
+		TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, w_};
+		TrackMouseEvent(&tme);
+		return 0;
+	}
+	case WM_MOUSELEAVE:
+		hover_ = -1;
+		hover_profile_.clear();
+		tooltip(MAKELPARAM(-1000, -1000));
+		canvas_.redraw();
+		return 0;
+	case WM_SETCURSOR:
+		if (LOWORD(lp) == HTCLIENT && hover_ != -1) {
+			SetCursor(LoadCursorW(nullptr, IDC_HAND));
+			return TRUE;
+		}
+		break;
+	case WM_LBUTTONDOWN: {
+		const Button *b = button_at(dips(lp));
+		pressed_ = b ? key(*b) : "list";
+		SetCapture(w_);
+		return 0;
+	}
+	case WM_LBUTTONUP: {
+		// on what it went down on; not the second of a double-click
+		D2D1_POINT_2F pt = dips(lp);
+		std::string was = std::move(pressed_);
+		pressed_.clear();
+		ReleaseCapture();
+		focus_ring_ = false; // the mouse's: no ring
+		const Button *b = button_at(pt);
+		if (b && key(*b) == was) {
+			focus_ = was;
+			press(*b);
+		} else if (!b && was == "list" && list_.click(pt)) {
+			changed();
+		}
+		return 0;
+	}
+	case WM_LBUTTONDBLCLK: {
+		pressed_.clear(); // its button-up does nothing
+		SetCapture(w_);
+		// a profile: connect it
+		const Button *b = button_at(dips(lp));
+		if (b && b->id == SELECT && m_->state == "disconnected") {
+			chosen_ = b->profile;
+			actions_.connect(chosen_);
+			changed();
+		}
+		return 0;
+	}
+	case WM_MOUSEWHEEL:
+		list_.scroll(-GET_WHEEL_DELTA_WPARAM(wp) / 120.0f * 40);
+		canvas_.redraw();
+		return 0;
+	case WM_KEYDOWN: {
+		bool known = false; // the focus is on what is there now
+		for (auto &i : items_)
+			known |= focus_ring_ && i.key == focus_;
+		bool on_profile = known && focus_.rfind("select:", 0) == 0;
+		bool repeat = lp & (1 << 30);
+		if (repeat && wp != VK_TAB && wp != VK_UP && wp != VK_DOWN)
+			return 0; // held: once
+		if (wp == VK_TAB) {
+			tab(GetKeyState(VK_SHIFT) < 0 ? -1 : 1);
+		} else if (wp == VK_UP || wp == VK_DOWN) {
+			select(wp == VK_DOWN ? 1 : -1);
+			if (on_profile)
+				focus("select:" + profile());
+		} else if (wp == VK_ESCAPE) {
+			PostMessageW(w_, WM_CLOSE, 0, 0); // to the tray
+		} else if (wp == VK_DELETE && on_profile) {
+			actions_.remove_profile(focus_.substr(7));
+		} else if (wp == VK_RETURN && on_profile && m_->state == "disconnected") {
+			chosen_ = focus_.substr(7); // Enter on a profile connects it
+			actions_.connect(chosen_);
+			changed();
+		} else if (wp == VK_RETURN || (wp == VK_SPACE && known)) {
+			// Enter with no focus is the big button's
+			activate(known ? focus_ : "primary");
+		}
+		return 0;
+	}
+	case WM_CLOSE:
+		ShowWindow(w_, SW_HIDE); // the tray icon stays
+		KillTimer(w_, TIMER_ANIMATE);
+		return 0;
+	}
+	return DefWindowProcW(w_, msg, wp, lp);
+}
+
+} // namespace window

@@ -1,25 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
-// uvpn-gui: a tray icon and one window to add and remove profiles, connect,
-// disconnect and read the log.  Everything goes through uvpn-service (see
-// common/proto.h); the GUI needs no privileges.
+// uvpn-gui: a tray icon and uvpn's window (window.h), where the user
+// connects and disconnects, follows the traffic and the peers, adds and
+// removes profiles and reads the log.  Everything goes through uvpn-service
+// (see common/proto.h); the GUI needs no privileges.
 //
 //   uvpn-gui          open the window
 //   uvpn-gui --tray   start in the tray (autostart)
+//
+// This file runs it all from a hidden window: the tray icon, polling the
+// service, the log, and what the service asks of the user (signing in).
 
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <shellapi.h>
+#include <uxtheme.h>
 
-#include <algorithm>
 #include <fstream>
 #include <string>
+#include <memory>
 #include <thread>
-#include <vector>
 
+#include "model.h"
 #include "proto.h"
 #include "resource.h"
 #include "util.h"
+#include "window.h"
 
 using proto::Msg;
 using util::narrow;
@@ -27,66 +34,81 @@ using util::widen;
 
 namespace {
 
-constexpr wchar_t CLASS[] = L"uvpn-gui";
+constexpr wchar_t CLASS[] = L"uvpn-gui";      // the hidden one: a second start finds it
+constexpr wchar_t LOG_CLASS[] = L"uvpn-log";
 constexpr UINT WM_TRAY = WM_APP + 1;
 // from the log thread: lParam is a new std::string of log text, or nullptr
-// to clear the pane (a new connection)
+// to clear the log (a new connection)
 constexpr UINT WM_LOG = WM_APP + 2;
+// a connect's or disconnect's answer: lParam is a new Msg
+constexpr UINT WM_ANSWER = WM_APP + 3;
 constexpr UINT_PTR TIMER_POLL = 1;
 constexpr size_t LOG_MAX_CHARS = 1 << 20;
+constexpr UINT32 LOG_BG = 0x1c1c1c, LOG_TEXT = 0xd6d9df; // 0xRRGGBB
 
 enum {
-	ID_LIST = 100,
-	ID_ADD,
-	ID_REMOVE,
-	ID_CONNECT,
-	ID_DISCONNECT,
-	ID_STATE,
-	ID_LOG,
-	ID_PEERS,
-	ID_TRAY_OPEN,
+	ID_TRAY_OPEN = 100,
 	ID_TRAY_DISCONNECT,
 	ID_TRAY_EXIT,
 };
 
 HINSTANCE g_inst;
-HWND g_wnd, g_list, g_add, g_remove, g_connect, g_disconnect, g_state, g_log, g_peers;
-HFONT g_font, g_mono;
-HICON g_icons[3];
+HWND g_app;                 // hidden: the tray's, the log thread's
+HWND g_log_wnd, g_log;      // the log's window, and its text
+HFONT g_mono;
+HBRUSH g_log_brush;
+HICON g_icons[6];           // disconnected, connecting, connected; small, then big
 UINT g_taskbar_created;
+// Connects and disconnects not yet answered, and since when.  Only the UI
+// thread touches these; the asking threads only post their answer.
+int g_asking;
+ULONGLONG g_asking_since;
+constexpr ULONGLONG ASK_PAUSE_MS = 10000; // polls wait for an answer at most this
 NOTIFYICONDATAW g_nid;
-int g_dpi = 96;
 
-std::string g_state_s = "?", g_active;
-std::string g_auth_seen; // the last authentication request shown
-HWND g_auth_dlg;         // the challenge dialog, while it is open
-std::vector<std::string> g_profiles;
-std::vector<std::string> g_peer_lines; // the status' peer fields, as shown
-int g_peers_up;
+model::Model g_model;
+window::Window g_window;
+std::string g_tray_state = "?"; // what the tray icon shows
+std::string g_auth_seen;        // the last authentication request shown
+HWND g_auth_dlg;                // the challenge dialog, while it is open
 
-int px(int v) { return MulDiv(v, g_dpi, 96); }
+HWND owner()
+{
+	return g_window.hwnd();
+}
 
 void error_box(const std::string &text)
 {
-	MessageBoxW(g_wnd, widen(text).c_str(), L"uvpn", MB_OK | MB_ICONERROR);
+	MessageBoxW(owner(), widen(text).c_str(), L"uvpn", MB_OK | MB_ICONERROR);
 }
 
-std::string selected()
+// Menus (the tray's) dark, as Windows 11 draws its own: rounded, over the
+// dark theme.  uxtheme's SetPreferredAppMode and FlushMenuThemes have no
+// names, only ordinals (135, 136), stable since Windows 10 1903; where they
+// are missing, menus stay light.
+void dark_menus()
 {
-	int i = (int)SendMessageW(g_list, LB_GETCURSEL, 0, 0);
-	if (i < 0 || i >= (int)g_profiles.size())
-		return {};
-	return g_profiles[i];
+	HMODULE ux = LoadLibraryExW(L"uxtheme.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+	if (!ux)
+		return;
+	using SetMode = int(WINAPI *)(int);
+	using Flush = void(WINAPI *)();
+	auto set_mode = (SetMode)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(135));
+	auto flush = (Flush)(void *)GetProcAddress(ux, MAKEINTRESOURCEA(136));
+	if (set_mode && flush) {
+		set_mode(2); // ForceDark
+		flush();
+	}
 }
 
 // ---------------------------------------------------------------------
 // Tray
 
-int icon_index()
+int state_index()
 {
-	if (g_state_s == "connected")
+	if (g_model.state == "connected")
 		return 2;
-	if (g_state_s == "connecting" || g_state_s == "disconnecting")
+	if (g_model.state == "connecting" || g_model.state == "disconnecting")
 		return 1;
 	return 0;
 }
@@ -94,39 +116,33 @@ int icon_index()
 void tray_update(bool add)
 {
 	g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
-	g_nid.hIcon = g_icons[icon_index()];
-	std::wstring tip = L"uvpn: " + (g_state_s == "?" ? std::wstring(L"service not running")
-						    : widen(g_state_s));
-	if (!g_active.empty())
-		tip += L" (" + widen(g_active) + L")";
-	if (g_peer_lines.size() > 1)
-		tip += L", " + std::to_wstring(g_peers_up) + L" of " +
-		       std::to_wstring(g_peer_lines.size()) + L" peers up";
+	g_nid.hIcon = g_icons[state_index()];
+	std::wstring tip = L"uvpn: " + (!g_model.service_up ? std::wstring(L"service not running")
+							    : widen(g_model.state));
+	if (!g_model.active.empty() && g_model.state != "disconnected")
+		tip += L" (" + widen(g_model.active) + L")";
+	if (g_model.peers.size() > 1)
+		tip += L", " + std::to_wstring(g_model.peers_up()) + L" of " +
+		       std::to_wstring(g_model.peers.size()) + L" peers up";
 	wcsncpy_s(g_nid.szTip, tip.c_str(), _TRUNCATE);
 	Shell_NotifyIconW(add ? NIM_ADD : NIM_MODIFY, &g_nid);
 }
 
 void tray_menu()
 {
+	bool idle = !g_model.service_up || g_model.state == "disconnected";
 	HMENU m = CreatePopupMenu();
-	AppendMenuW(m, MF_STRING, ID_TRAY_OPEN, L"&Open");
-	AppendMenuW(m, MF_STRING | (g_state_s == "disconnected" || g_state_s == "?" ? MF_GRAYED : 0),
-		    ID_TRAY_DISCONNECT, L"&Disconnect");
+	AppendMenuW(m, MF_STRING, ID_TRAY_OPEN, L"&Open uvpn");
+	AppendMenuW(m, MF_STRING | (idle ? MF_GRAYED : 0), ID_TRAY_DISCONNECT, L"&Disconnect");
 	AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(m, MF_STRING, ID_TRAY_EXIT, L"E&xit");
 	SetMenuDefaultItem(m, ID_TRAY_OPEN, FALSE);
 	POINT pt;
 	GetCursorPos(&pt);
-	SetForegroundWindow(g_wnd);
-	TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_wnd, nullptr);
-	PostMessageW(g_wnd, WM_NULL, 0, 0);
+	SetForegroundWindow(g_app);
+	TrackPopupMenu(m, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_app, nullptr);
+	PostMessageW(g_app, WM_NULL, 0, 0);
 	DestroyMenu(m);
-}
-
-void show_window()
-{
-	ShowWindow(g_wnd, IsIconic(g_wnd) ? SW_RESTORE : SW_SHOW);
-	SetForegroundWindow(g_wnd);
 }
 
 // ---------------------------------------------------------------------
@@ -179,8 +195,8 @@ void auth_url(const std::string &name, const std::string &url)
 	}
 	std::wstring q = widen(name) + L" asks you to sign in, in your browser, at\n\n" +
 			 widen(url) + L"\n\nOpen this page?";
-	if (MessageBoxW(g_wnd, q.c_str(), L"uvpn: sign in", MB_YESNO | MB_ICONQUESTION) == IDYES)
-		ShellExecuteW(g_wnd, L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	if (MessageBoxW(owner(), q.c_str(), L"uvpn: sign in", MB_YESNO | MB_ICONQUESTION) == IDYES)
+		ShellExecuteW(owner(), L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // A question, shown as plain text (it comes from the server); the answer
@@ -188,7 +204,7 @@ void auth_url(const std::string &name, const std::string &url)
 void auth_challenge(const std::string &name, const std::string &challenge, bool echo)
 {
 	Challenge c{widen(name) + L":\n" + widen(challenge), echo, {}};
-	INT_PTR r0 = DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CHALLENGE), g_wnd,
+	INT_PTR r0 = DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CHALLENGE), owner(),
 				     challenge_proc, (LPARAM)&c);
 	g_auth_dlg = nullptr;
 	if (r0 != IDOK)
@@ -201,121 +217,85 @@ void auth_challenge(const std::string &name, const std::string &challenge, bool 
 
 // Show a new request once.  Not again while one is open: the poll timer
 // keeps running under the message box.
-void auth_check(const Msg &st)
+void auth_check()
 {
 	static bool open;
-	std::string seq = st.get("auth");
+	const model::Model &m = g_model;
 	// the service no longer waits for it: the server is up or gone, or it
 	// timed out
-	if (g_auth_dlg && seq != g_auth_seen)
+	if (g_auth_dlg && m.auth_seq != g_auth_seen)
 		EndDialog(g_auth_dlg, IDCANCEL);
-	if (seq.empty() || seq == g_auth_seen || open)
+	if (m.auth_seq.empty() || m.auth_seq == g_auth_seen || open)
 		return;
-	g_auth_seen = seq;
+	g_auth_seen = m.auth_seq;
 	open = true;
-	show_window();
+	g_window.show();
 	// which peer asks, when the profile has more than the one at its top
-	std::string who = st.get("auth-name"), peer = st.get("auth-peer");
+	std::string who = m.auth_name, peer = m.auth_peer;
 	if (!peer.empty() && peer != "profile")
 		who = "peer " + peer + " (" + who + ")";
-	if (!st.get("auth-url").empty())
-		auth_url(who, st.get("auth-url"));
+	std::string url = m.auth_url, challenge = m.auth_challenge;
+	bool echo = m.auth_echo;
+	if (!url.empty())
+		auth_url(who, url);
 	else
-		auth_challenge(who, st.get("auth-challenge"), st.get("auth-echo") == "1");
+		auth_challenge(who, challenge, echo);
 	open = false;
 }
 
 // ---------------------------------------------------------------------
-// The peers of the connected profile
+// Polling the service
 
-// "name kind=server state=up remote=…": the name, and the keys
-std::string peer_field(const std::string &line, const std::string &key)
+void poll()
 {
-	size_t pos = line.find(' ');
-	while (pos != std::string::npos) {
-		size_t end = line.find(' ', pos + 1);
-		std::string kv = line.substr(pos + 1, end == std::string::npos ? end : end - pos - 1);
-		if (kv.compare(0, key.size() + 1, key + "=") == 0)
-			return kv.substr(key.size() + 1);
-		pos = end;
+	if (g_asking && GetTickCount64() - g_asking_since < ASK_PAUSE_MS)
+		return; // the service is busy with it: what it says comes after
+	g_model.update(util::call(Msg().set("cmd", "status"), 1000), GetTickCount64());
+	std::string tray = g_model.service_up ? g_model.state + " " + g_model.active +
+							" " + std::to_string(g_model.peers_up()) + "/" +
+							std::to_string(g_model.peers.size())
+					      : "?";
+	if (tray != g_tray_state) {
+		g_tray_state = tray;
+		tray_update(false);
 	}
-	return {};
+	g_window.changed();
+	if (g_model.service_up)
+		auth_check();
 }
 
-std::wstring bytes(const std::string &s)
+// The log thread: asks the service for new lines, which it holds until
+// there are some, and hands them to the app window.
+void log_thread()
 {
-	double v = strtod(s.c_str(), nullptr);
-	const wchar_t *unit[] = {L"B", L"KB", L"MB", L"GB", L"TB"};
-	int i = 0;
-	for (; v >= 1024 && i < 4; i++)
-		v /= 1024;
-	wchar_t buf[32];
-	swprintf_s(buf, i ? L"%.1f %s" : L"%.0f %s", v, unit[i]);
-	return buf;
-}
-
-void peers_show(const std::vector<std::string> &lines, const std::string &auth_peer)
-{
-	g_peers_up = 0;
-	for (auto &l : lines)
-		g_peers_up += peer_field(l, "state") == "up";
-	bool relayout = lines.empty() != g_peer_lines.empty();
-	g_peer_lines = lines;
-	SendMessageW(g_peers, WM_SETREDRAW, FALSE, 0);
-	if (ListView_GetItemCount(g_peers) != (int)lines.size()) {
-		ListView_DeleteAllItems(g_peers);
-		for (size_t i = 0; i < lines.size(); i++) {
-			LVITEMW it = {LVIF_TEXT | LVIF_IMAGE};
-			it.iItem = (int)i;
-			it.pszText = (wchar_t *)L"";
-			ListView_InsertItem(g_peers, &it);
+	uint64_t next = 0;
+	std::string epoch;
+	for (;;) {
+		Msg r = util::call(Msg().set("cmd", "log").set("since", std::to_string(next))
+					   .set("wait", "10000"),
+				   2000);
+		if (!r.ok()) {
+			Sleep(1000); // the service is down
+			continue;
 		}
-	}
-	for (size_t i = 0; i < lines.size(); i++) {
-		const std::string &l = lines[i];
-		std::string name = l.substr(0, l.find(' ')), state = peer_field(l, "state");
-		std::wstring col[5];
-		// the peer at the top of the profile is the profile's server
-		col[0] = name == "profile" ? widen(g_active) : widen(name);
-		if (peer_field(l, "kind") == "mesh")
-			col[0] += L" (mesh)";
-		col[1] = state == "up" ? L"connected" : widen(state);
-		if (state == "down" && !peer_field(l, "retry").empty())
-			col[1] += L", retry in " + widen(peer_field(l, "retry")) + L" s";
-		if (name == auth_peer)
-			col[1] += L", sign-in needed";
-		if (!peer_field(l, "remote").empty()) {
-			col[2] = widen(peer_field(l, "remote"));
-			if (!peer_field(l, "proto").empty())
-				col[2] += L"/" + widen(peer_field(l, "proto"));
-			std::string addr = peer_field(l, "addr");
-			if (!addr.empty() && peer_field(l, "remote").rfind(addr + ":", 0) != 0)
-				col[2] += L" (" + widen(addr) + L")";
+		if (r.get("epoch") != epoch) {
+			// a new connection (or service): start the log over
+			bool first = epoch.empty() && next == 0;
+			epoch = r.get("epoch");
+			if (!first) {
+				next = 0;
+				PostMessageW(g_app, WM_LOG, 0, 0);
+				continue;
+			}
 		}
-		col[3] = widen(peer_field(l, "vpn4"));
-		if (!peer_field(l, "vpn6").empty())
-			col[3] += (col[3].empty() ? L"" : L", ") + widen(peer_field(l, "vpn6"));
-		if (state == "up")
-			col[4] = L"↓ " + bytes(peer_field(l, "rx")) + L"  ↑ " +
-				 bytes(peer_field(l, "tx"));
-		LVITEMW it = {LVIF_IMAGE};
-		it.iItem = (int)i;
-		it.iImage = state == "up" ? 2 : state == "connecting" ? 1 : 0;
-		ListView_SetItem(g_peers, &it);
-		for (int c = 0; c < 5; c++)
-			ListView_SetItemText(g_peers, (int)i, c, (wchar_t *)col[c].c_str());
-	}
-	SendMessageW(g_peers, WM_SETREDRAW, TRUE, 0);
-	InvalidateRect(g_peers, nullptr, TRUE);
-	if (relayout) {
-		RECT r;
-		GetClientRect(g_wnd, &r);
-		SendMessageW(g_wnd, WM_SIZE, 0, MAKELPARAM(r.right, r.bottom));
+		next = strtoull(r.get("next").c_str(), nullptr, 10);
+		if (!r.body.empty())
+			PostMessageW(g_app, WM_LOG, 0, (LPARAM) new std::string(std::move(r.body)));
 	}
 }
 
 // ---------------------------------------------------------------------
-// Polling the service
+// The log's window: the text, read-only, dark as uvpn's window
 
 void append_log(const std::string &text)
 {
@@ -336,111 +316,117 @@ void append_log(const std::string &text)
 	SendMessageW(g_log, EM_REPLACESEL, FALSE, (LPARAM)w.c_str());
 }
 
-void update_controls()
+COLORREF colorref(UINT32 rgb)
 {
-	bool up = g_state_s != "?";
-	bool idle = g_state_s == "disconnected";
-	bool sel = !selected().empty();
-	EnableWindow(g_add, up);
-	EnableWindow(g_remove, up && sel && !(g_active == selected() && !idle));
-	EnableWindow(g_connect, up && idle && sel);
-	EnableWindow(g_disconnect, up && !idle && g_state_s != "disconnecting");
+	return RGB(rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff);
 }
 
-void poll()
+void log_font()
 {
-	Msg st = util::call(Msg().set("cmd", "status"), 1000);
-	std::string old_state = g_state_s, old_active = g_active;
-	size_t old_n = g_peer_lines.size();
-	int old_up = g_peers_up;
-	std::wstring label;
-	if (!st.ok()) {
-		g_state_s = "?";
-		g_active.clear();
-		label = widen(st.get("error"));
-	} else {
-		g_state_s = st.get("state");
-		g_active = st.get("active");
-		label = L"State: " + widen(g_state_s);
-		if (!g_active.empty())
-			label += L" — " + widen(g_active);
-
-		std::vector<std::string> profiles = st.all("profile");
-		if (profiles != g_profiles) {
-			std::string keep = selected();
-			g_profiles = profiles;
-			SendMessageW(g_list, LB_RESETCONTENT, 0, 0);
-			for (size_t i = 0; i < g_profiles.size(); i++) {
-				SendMessageW(g_list, LB_ADDSTRING, 0,
-					     (LPARAM)widen(g_profiles[i]).c_str());
-				if (g_profiles[i] == keep)
-					SendMessageW(g_list, LB_SETCURSEL, i, 0);
-			}
-			if (SendMessageW(g_list, LB_GETCURSEL, 0, 0) < 0 && !g_profiles.empty())
-				SendMessageW(g_list, LB_SETCURSEL, 0, 0);
-		}
-
-	}
-	SetWindowTextW(g_state, label.c_str());
-	peers_show(st.ok() ? st.all("peer") : std::vector<std::string>{},
-		   st.ok() && !st.get("auth").empty() ? st.get("auth-peer") : "");
-	update_controls();
-	if (g_state_s != old_state || g_active != old_active || g_peer_lines.size() != old_n ||
-	    g_peers_up != old_up)
-		tray_update(false);
-	if (st.ok())
-		auth_check(st);
+	if (g_mono)
+		DeleteObject(g_mono);
+	g_mono = CreateFontW(-MulDiv(10, GetDpiForWindow(g_log_wnd), 72), 0, 0, 0, FW_NORMAL, FALSE,
+			     FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+			     CLEARTYPE_QUALITY, FIXED_PITCH, L"Cascadia Mono");
+	SendMessageW(g_log, WM_SETFONT, (WPARAM)g_mono, TRUE);
 }
 
-// The log thread: asks the service for new lines, which it holds until
-// there are some, and hands them to the window.
-void log_thread()
+LRESULT CALLBACK log_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
-	uint64_t next = 0;
-	std::string epoch;
-	for (;;) {
-		Msg r = util::call(Msg().set("cmd", "log").set("since", std::to_string(next))
-					   .set("wait", "10000"),
-				   2000);
-		if (!r.ok()) {
-			Sleep(1000); // the service is down
-			continue;
-		}
-		if (r.get("epoch") != epoch) {
-			// a new connection (or service): start the pane over
-			bool first = epoch.empty() && next == 0;
-			epoch = r.get("epoch");
-			if (!first) {
-				next = 0;
-				PostMessageW(g_wnd, WM_LOG, 0, 0);
-				continue;
-			}
-		}
-		next = strtoull(r.get("next").c_str(), nullptr, 10);
-		if (!r.body.empty())
-			PostMessageW(g_wnd, WM_LOG, 0, (LPARAM) new std::string(std::move(r.body)));
+	switch (msg) {
+	case WM_CREATE: {
+		BOOL dark = TRUE;
+		DwmSetWindowAttribute(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+		g_log = CreateWindowExW(0, L"EDIT", L"",
+					WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE |
+						ES_READONLY | ES_AUTOVSCROLL | ES_AUTOHSCROLL,
+					0, 0, 0, 0, h, nullptr, g_inst, nullptr);
+		SetWindowTheme(g_log, L"DarkMode_Explorer", nullptr); // dark scroll bars
+		SendMessageW(g_log, EM_SETLIMITTEXT, LOG_MAX_CHARS * 2, 0);
+		g_log_wnd = h;
+		log_font();
+		return 0;
 	}
+	case WM_SIZE: {
+		int m = MulDiv(8, GetDpiForWindow(h), 96);
+		MoveWindow(g_log, m, m, LOWORD(lp) - 2 * m, HIWORD(lp) - 2 * m, TRUE);
+		return 0;
+	}
+	case WM_DPICHANGED: {
+		RECT *r = (RECT *)lp;
+		SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+			     SWP_NOZORDER | SWP_NOACTIVATE);
+		log_font();
+		return 0;
+	}
+	case WM_CTLCOLORSTATIC: // a read-only edit's
+	case WM_CTLCOLOREDIT:
+		SetTextColor((HDC)wp, colorref(LOG_TEXT));
+		SetBkColor((HDC)wp, colorref(LOG_BG));
+		return (LRESULT)g_log_brush;
+	case WM_CLOSE:
+		ShowWindow(h, SW_HIDE);
+		return 0;
+	}
+	return DefWindowProcW(h, msg, wp, lp);
+}
+
+void show_log()
+{
+	ShowWindow(g_log_wnd, IsIconic(g_log_wnd) ? SW_RESTORE : SW_SHOW);
+	SetForegroundWindow(g_log_wnd);
+	// at the end
+	int len = GetWindowTextLengthW(g_log);
+	SendMessageW(g_log, EM_SETSEL, len, len);
+	SendMessageW(g_log, EM_SCROLLCARET, 0, 0);
 }
 
 // ---------------------------------------------------------------------
 // Actions
 
-void do_request(const Msg &req)
+void answered(const Msg &r)
 {
-	Msg r = util::call(req, 5000);
 	if (!r.ok())
 		error_box(r.get("error"));
 	else if (!r.get("warning").empty())
-		MessageBoxW(g_wnd, widen(r.get("warning")).c_str(), L"uvpn",
+		MessageBoxW(owner(), widen(r.get("warning")).c_str(), L"uvpn",
 			    MB_OK | MB_ICONINFORMATION);
 	poll();
+}
+
+void do_request(const Msg &req)
+{
+	answered(util::call(req, 5000));
+}
+
+// A connect or a disconnect: the service takes a moment (it readies the
+// adapter, starts uvpn), so the window says so at once and the service is
+// asked from a thread
+void do_async(const Msg &req, const char *state)
+{
+	if (!g_model.service_up)
+		return;
+	if (!g_asking++)
+		g_asking_since = GetTickCount64();
+	g_model.state = state;
+	if (!req.get("name").empty())
+		g_model.active = req.get("name");
+	g_window.changed();
+	// it touches nothing but the request, a copy, and the app window's
+	// handle: the answer goes to the UI thread, or away if the app has ended
+	HWND to = g_app;
+	std::thread([req, to] {
+		auto *r = new Msg(util::call(req, 5000));
+		if (!PostMessageW(to, WM_ANSWER, 0, (LPARAM)r))
+			delete r;
+	}).detach();
 }
 
 void do_add()
 {
 	wchar_t file[MAX_PATH] = L"";
 	OPENFILENAMEW ofn = {sizeof(ofn)};
-	ofn.hwndOwner = g_wnd;
+	ofn.hwndOwner = owner();
 	ofn.lpstrFilter = L"OpenVPN / uvpn configs (*.ovpn, *.conf)\0*.ovpn;*.conf\0"
 			  L"All files\0*.*\0";
 	ofn.lpstrFile = file;
@@ -462,104 +448,17 @@ void do_add()
 	do_request(req);
 }
 
-void do_remove()
+void do_remove(const std::string &name)
 {
-	std::string name = selected();
-	if (name.empty())
-		return;
-	std::wstring q = L"Remove the profile “" + widen(name) + L"”?";
-	if (MessageBoxW(g_wnd, q.c_str(), L"uvpn", MB_YESNO | MB_ICONQUESTION) == IDYES)
+	std::wstring q = L"Remove the profile \x201c" + widen(name) + L"\x201d?";
+	if (MessageBoxW(owner(), q.c_str(), L"uvpn", MB_YESNO | MB_ICONQUESTION) == IDYES)
 		do_request(Msg().set("cmd", "remove").set("name", name));
 }
 
-void do_connect()
-{
-	std::string name = selected();
-	if (!name.empty())
-		do_request(Msg().set("cmd", "connect").set("name", name));
-}
-
 // ---------------------------------------------------------------------
-// Window
+// The hidden app window
 
-void layout(int w, int h)
-{
-	int m = px(8), bw = px(96), bh = px(26), lw = px(190);
-	MoveWindow(g_list, m, m, lw, h - 3 * m - bh, TRUE);
-	MoveWindow(g_add, m, h - m - bh, (lw - m) / 2, bh, TRUE);
-	MoveWindow(g_remove, m + (lw + m) / 2, h - m - bh, (lw - m) / 2, bh, TRUE);
-	int x = 2 * m + lw;
-	MoveWindow(g_disconnect, w - m - bw, m, bw, bh, TRUE);
-	MoveWindow(g_connect, w - 2 * m - 2 * bw, m, bw, bh, TRUE);
-	MoveWindow(g_state, x, m + px(5), w - x - 3 * m - 2 * bw, bh - px(5), TRUE);
-	int y = 2 * m + bh;
-	// the peers, when uvpn reports them: up to 6 rows, then it scrolls
-	ShowWindow(g_peers, g_peer_lines.empty() ? SW_HIDE : SW_SHOW);
-	if (!g_peer_lines.empty()) {
-		int rows = (int)std::min(g_peer_lines.size(), (size_t)6);
-		int ph = px(24) + rows * px(20) + px(4);
-		MoveWindow(g_peers, x, y, w - x - m, ph, TRUE);
-		y += ph + m;
-	}
-	MoveWindow(g_log, x, y, w - x - m, h - y - m, TRUE);
-}
-
-HWND child(const wchar_t *cls, const wchar_t *text, DWORD style, int id, DWORD ex = 0)
-{
-	HWND h = CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0, g_wnd,
-				 (HMENU)(INT_PTR)id, g_inst, nullptr);
-	SendMessageW(h, WM_SETFONT, (WPARAM)g_font, TRUE);
-	return h;
-}
-
-void create_controls()
-{
-	NONCLIENTMETRICSW ncm = {sizeof(ncm)};
-	SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-	g_font = CreateFontIndirectW(&ncm.lfMessageFont);
-	g_mono = CreateFontW(-MulDiv(9, g_dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-			     DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-			     CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
-
-	g_list = child(L"LISTBOX", L"",
-		       WS_TABSTOP | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, ID_LIST,
-		       WS_EX_CLIENTEDGE);
-	g_add = child(L"BUTTON", L"&Add…", WS_TABSTOP | BS_PUSHBUTTON, ID_ADD);
-	g_remove = child(L"BUTTON", L"&Remove", WS_TABSTOP | BS_PUSHBUTTON, ID_REMOVE);
-	g_state = child(L"STATIC", L"", SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS, ID_STATE);
-	g_connect = child(L"BUTTON", L"&Connect", WS_TABSTOP | BS_DEFPUSHBUTTON, ID_CONNECT);
-	g_disconnect = child(L"BUTTON", L"&Disconnect", WS_TABSTOP | BS_PUSHBUTTON, ID_DISCONNECT);
-	g_log = child(L"EDIT", L"",
-		      WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY |
-			      ES_AUTOVSCROLL | ES_AUTOHSCROLL,
-		      ID_LOG, WS_EX_CLIENTEDGE);
-	SendMessageW(g_log, WM_SETFONT, (WPARAM)g_mono, TRUE);
-
-	g_peers = child(WC_LISTVIEWW, L"",
-			WS_TABSTOP | LVS_REPORT | LVS_NOSORTHEADER | LVS_SINGLESEL, ID_PEERS,
-			WS_EX_CLIENTEDGE);
-	ListView_SetExtendedListViewStyle(g_peers, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-	int sz = GetSystemMetrics(SM_CXSMICON);
-	HIMAGELIST il = ImageList_Create(sz, sz, ILC_COLOR32 | ILC_MASK, 3, 0);
-	for (HICON i : g_icons)
-		ImageList_AddIcon(il, i);
-	ListView_SetImageList(g_peers, il, LVSIL_SMALL);
-	const struct {
-		const wchar_t *name;
-		int width;
-	} cols[] = {{L"Peer", 130}, {L"State", 150}, {L"Remote", 200}, {L"VPN address", 170},
-		    {L"Traffic", 150}};
-	for (int c = 0; c < 5; c++) {
-		LVCOLUMNW col = {LVCF_TEXT | LVCF_WIDTH};
-		col.pszText = (wchar_t *)cols[c].name;
-		col.cx = px(cols[c].width);
-		ListView_InsertColumn(g_peers, c, &col);
-	}
-	ShowWindow(g_peers, SW_HIDE);
-	SendMessageW(g_log, EM_SETLIMITTEXT, LOG_MAX_CHARS * 2, 0);
-}
-
-LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+LRESULT CALLBACK app_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
 	if (msg == g_taskbar_created && g_taskbar_created) {
 		tray_update(true); // Explorer restarted
@@ -567,23 +466,26 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 	}
 	switch (msg) {
 	case WM_CREATE:
-		g_wnd = h;
-		create_controls();
+		g_app = h;
 		g_nid.cbSize = sizeof(g_nid);
 		g_nid.hWnd = h;
 		g_nid.uID = 1;
 		g_nid.uCallbackMessage = WM_TRAY;
-		g_state_s = "disconnected";
 		tray_update(true);
+		g_window.create(g_inst, &g_model,
+				{[](const std::string &name) {
+					 do_async(Msg().set("cmd", "connect").set("name", name), "connecting");
+				 },
+				 [] { do_async(Msg().set("cmd", "disconnect"), "disconnecting"); }, do_add,
+				 do_remove,
+				 show_log},
+				g_icons);
+		CreateWindowExW(0, LOG_CLASS, L"uvpn log", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+				CW_USEDEFAULT, MulDiv(760, GetDpiForSystem(), 96),
+				MulDiv(480, GetDpiForSystem(), 96), nullptr, nullptr, g_inst, nullptr);
 		poll();
 		SetTimer(h, TIMER_POLL, 1000, nullptr);
 		std::thread(log_thread).detach();
-		return 0;
-	case WM_SIZE:
-		layout(LOWORD(lp), HIWORD(lp));
-		return 0;
-	case WM_GETMINMAXINFO:
-		((MINMAXINFO *)lp)->ptMinTrackSize = {px(520), px(260)};
 		return 0;
 	case WM_LOG:
 		if (lp) {
@@ -595,32 +497,22 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		poll(); // the state changes with what uvpn logs
 		return 0;
+	case WM_ANSWER: {
+		std::unique_ptr<Msg> r((Msg *)lp);
+		g_asking--;
+		answered(*r);
+		return 0;
+	}
 	case WM_TIMER:
 		poll();
 		return 0;
 	case WM_COMMAND:
 		switch (LOWORD(wp)) {
-		case ID_LIST:
-			if (HIWORD(wp) == LBN_SELCHANGE)
-				update_controls();
-			else if (HIWORD(wp) == LBN_DBLCLK && g_state_s == "disconnected")
-				do_connect();
-			break;
-		case ID_ADD:
-			do_add();
-			break;
-		case ID_REMOVE:
-			do_remove();
-			break;
-		case ID_CONNECT:
-			do_connect();
-			break;
-		case ID_DISCONNECT:
-		case ID_TRAY_DISCONNECT:
-			do_request(Msg().set("cmd", "disconnect"));
-			break;
 		case ID_TRAY_OPEN:
-			show_window();
+			g_window.show();
+			break;
+		case ID_TRAY_DISCONNECT:
+			do_async(Msg().set("cmd", "disconnect"), "disconnecting");
 			break;
 		case ID_TRAY_EXIT:
 			DestroyWindow(h);
@@ -628,13 +520,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		return 0;
 	case WM_TRAY:
-		if (LOWORD(lp) == WM_LBUTTONUP || LOWORD(lp) == WM_LBUTTONDBLCLK)
-			show_window();
+		if (LOWORD(lp) == WM_LBUTTONUP)
+			g_window.show();
 		else if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU)
 			tray_menu();
-		return 0;
-	case WM_CLOSE:
-		ShowWindow(h, SW_HIDE); // closing keeps the tray icon
 		return 0;
 	case WM_DESTROY:
 		Shell_NotifyIconW(NIM_DELETE, &g_nid);
@@ -646,7 +535,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 
 } // namespace
 
-int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show)
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int)
 {
 	g_inst = inst;
 	bool tray = wcsstr(cmdline, L"--tray") != nullptr;
@@ -660,39 +549,41 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int show)
 		return 0;
 	}
 
-	INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_STANDARD_CLASSES | ICC_LISTVIEW_CLASSES};
+	INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
 	InitCommonControlsEx(&icc);
-	HDC dc = GetDC(nullptr);
-	g_dpi = GetDeviceCaps(dc, LOGPIXELSY);
-	ReleaseDC(nullptr, dc);
-
-	int sz = GetSystemMetrics(SM_CXSMICON);
-	for (int i = 0; i < 3; i++)
-		g_icons[i] = (HICON)LoadImageW(inst, MAKEINTRESOURCEW(IDI_DISCONNECTED + i),
-					       IMAGE_ICON, sz, sz, 0);
+	for (int big = 0; big < 2; big++) {
+		int sz = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
+		for (int i = 0; i < 3; i++)
+			g_icons[big * 3 + i] = (HICON)LoadImageW(
+				inst, MAKEINTRESOURCEW(IDI_DISCONNECTED + i), IMAGE_ICON, sz, sz, 0);
+	}
 	g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
+	dark_menus();
+	g_log_brush = CreateSolidBrush(colorref(LOG_BG));
 
 	WNDCLASSEXW wc = {sizeof(wc)};
-	wc.lpfnWndProc = wndproc;
 	wc.hInstance = inst;
-	wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(IDI_CONNECTED));
-	wc.hIconSm = g_icons[2];
 	wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-	wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+	wc.hIcon = g_icons[5];
+	wc.hIconSm = g_icons[2];
+	wc.lpfnWndProc = log_proc;
+	wc.lpszClassName = LOG_CLASS;
+	wc.hbrBackground = g_log_brush;
+	RegisterClassExW(&wc);
+	wc.lpfnWndProc = app_proc;
 	wc.lpszClassName = CLASS;
+	wc.hbrBackground = nullptr;
 	RegisterClassExW(&wc);
 
-	HWND w = CreateWindowExW(0, CLASS, L"uvpn", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
-				 CW_USEDEFAULT, px(760), px(460), nullptr, nullptr, inst, nullptr);
-	if (!w)
+	// never shown: it holds the tray icon
+	if (!CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, L"uvpn", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+			     inst, nullptr))
 		return 1;
 	if (!tray)
-		ShowWindow(w, show);
+		g_window.show();
 
 	MSG m;
 	while (GetMessageW(&m, nullptr, 0, 0)) {
-		if (IsDialogMessageW(w, &m))
-			continue;
 		TranslateMessage(&m);
 		DispatchMessageW(&m);
 	}

@@ -28,10 +28,15 @@ std::string dns_full(const model::Peer &p);
 // profile's server, which status calls "profile"
 std::string name(const model::Peer &p, const std::string &active);
 
-// The tag of a peer's row: "FULL TUNNEL", "SPLIT DNS", "MESH" or nothing
+// The tag of a peer's row, how its traffic goes: "FULL TUNNEL", "SPLIT
+// TUNNEL" (a server up, for its own networks), "MESH"; or nothing
 std::string tag(const model::Peer &p);
 // The right side of a row that is not up: "connecting…", "retry in 7 s", …
 std::string state(const model::Peer &p);
+
+// What the session does for the whole system, in a line: "Full tunnel
+// via serverC · DNS locked to the tunnel"; empty if nothing
+std::string banner(const model::Model &m);
 
 // The order of the rows: the server carrying all traffic, servers up,
 // mesh peers up, connecting, the rest; then by name.  Not by traffic: rows

@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: MPL-2.0
+// uvpn's window: the connection as the logo's orb, the one thing to do about
+// it, the traffic, the peers; while disconnected, the profiles to pick from,
+// add and remove; the log behind "Show log".  Drawn on Mica (canvas.h); a fixed width, the
+// height of what it shows unless the user sets one.
+
+#pragma once
+
+#include <windows.h>
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "a11y.h"
+#include "canvas.h"
+#include "model.h"
+#include "views.h"
+
+namespace window {
+
+struct Actions {
+	std::function<void(const std::string &profile)> connect;
+	std::function<void()> disconnect;
+	std::function<void()> add_profile;
+	std::function<void(const std::string &profile)> remove_profile;
+	std::function<void()> show_log;
+};
+
+// Also what a screen reader sees of it (a11y.h); Tab moves between what
+// can be clicked, with a ring around it
+class Window : public a11y::Host {
+public:
+	// @icons: disconnected, connecting, connected; small, then big
+	bool create(HINSTANCE inst, const model::Model *m, Actions actions, HICON icons[6]);
+	void show();
+	// The model changed
+	void changed();
+	// The profile Connect connects: the one chosen, the one last connected,
+	// or the first
+	std::string profile() const;
+
+	// a11y::Host
+	HWND hwnd() const override { return w_; }
+	const std::vector<a11y::Item> &items() const override { return items_; }
+	std::string focused() const override { return focus_; }
+	void focus(const std::string &key) override;
+	void invoke(const std::string &key) override;
+
+private:
+	enum { PRIMARY, LOG, SELECT, REMOVE, ADD };
+	struct Button {
+		D2D1_RECT_F r;
+		int id;
+		bool enabled;
+		std::string profile; // SELECT, REMOVE: whose
+	};
+
+	static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
+	LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
+	void draw(ID2D1DeviceContext *dc, D2D1_SIZE_F size);
+	void fit();
+	void press(Button b);
+	// step through the profiles (+1, -1)
+	void select(int step);
+	void tooltip(LPARAM lp);
+	const Button *button_at(D2D1_POINT_2F pt) const;
+	bool hot(int id, const std::string &profile = {}) const;
+	float profiles(views::Painter &p, float y, float W);
+	void item(a11y::Item::Role role, const std::string &key, const std::string &name,
+		  D2D1_RECT_F r, bool focusable = true, bool live = false);
+	static std::string key(const Button &b);
+	void activate(const std::string &key);
+	void tab(int step);
+	D2D1_POINT_2F dips(LPARAM lp) const;
+
+	HWND w_ = nullptr, tip_ = nullptr;
+	const model::Model *m_ = nullptr;
+	Actions actions_;
+	HICON *icons_ = nullptr;
+	int icon_ = -1;
+	canvas::Canvas canvas_;
+	views::Fonts fonts_;
+	views::PeerList list_;
+	std::vector<Button> buttons_;
+	int hover_ = -1;          // the button under the mouse: its id
+	std::string hover_profile_; // and whose, for a profile's
+	std::vector<a11y::Item> items_; // as of the last draw, in reading order
+	std::string focus_;             // an item's key
+	bool focus_ring_ = false;       // shown: since a key moved the focus
+	std::string spoken_;            // the state, as screen readers last heard it
+	a11y::Provider *uia_ = nullptr;
+	std::string chosen_;
+	std::wstring tip_text_;
+	float want_ = 0;            // the height that shows it all, DIPs
+	size_t fitted_ = (size_t)-1; // the peer count it was fitted to
+	bool user_sized_ = false, sizing_ = false, moving_ = false;
+	std::string pressed_; // the button the mouse went down on: its key
+};
+
+} // namespace window

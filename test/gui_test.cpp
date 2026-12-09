@@ -147,12 +147,20 @@ void test_format()
 	CHECK(format::dns_full(p) == "10.0.0.1\n10.0.0.2\nfd::1\nfd::2\nfor:\n  a.vpn\n  b.vpn\n  longer.example.vpn");
 
 	CHECK(format::tag(model::parse_peer("s kind=server state=up redirect=1 domains=x")) == "FULL TUNNEL");
-	CHECK(format::tag(model::parse_peer("s kind=server state=up domains=x")) == "SPLIT DNS");
+	CHECK(format::tag(model::parse_peer("s kind=server state=up domains=x")) == "SPLIT TUNNEL");
+	CHECK(format::tag(model::parse_peer("s kind=server state=up dns=1.1.1.1")) == "SPLIT TUNNEL");
 	CHECK(format::tag(model::parse_peer("m kind=mesh state=up")) == "MESH");
-	CHECK(format::tag(model::parse_peer("s kind=server state=up")).empty());
+	CHECK(format::tag(model::parse_peer("s kind=server state=down")).empty());
 	CHECK(format::state(model::parse_peer("m kind=mesh state=down retry=7")) == "retry in 7 s");
 	CHECK(format::name(model::parse_peer("profile kind=server state=up"), "work") == "work");
 	CHECK(format::name(model::parse_peer("nas kind=mesh state=up"), "work") == "nas");
+
+	model::Model m;
+	proto::Msg st = status("connected", {up("profile", 0, 0) + " redirect=1", up("b", 0, 0)});
+	m.update(st.set("dns-block", "1"), 1000);
+	CHECK(format::banner(m) == "Full tunnel via work \xc2\xb7 DNS locked to the tunnel");
+	m.update(status("connected", {up("b", 0, 0)}), 2000);
+	CHECK(format::banner(m).empty());
 
 	std::vector<model::Peer> peers;
 	for (const char *l : {"zed kind=mesh state=down", "nas kind=mesh state=up",
