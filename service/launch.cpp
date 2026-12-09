@@ -312,7 +312,10 @@ std::string launch(const std::string &name, Uvpn *u)
 
 	PROCESS_INFORMATION pi;
 	std::wstring cmdline = st.cmd; // CreateProcessW may write to it
-	DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+	// No console: uvpn writes to the pipe, reads NUL.  A console, even a
+	// hidden one (CREATE_NO_WINDOW), is a conhost.exe started for it on
+	// its desktop, which took most of a second of every connect.
+	DWORD flags = DETACHED_PROCESS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
 	t0 = GetTickCount64();
 	ok = ok && CreateProcessAsUserW(st.token, nullptr, cmdline.data(), nullptr, nullptr, TRUE,
 					flags, nullptr, util::exe_dir().c_str(), &si.StartupInfo,
