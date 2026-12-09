@@ -38,6 +38,12 @@
 // answer may be shown as it is typed).  SEQ changes with each new one.
 // auth-peer is the peer the server is, if uvpn says.
 //
+// Who may: add and remove need an administrator or a member of Network
+// Configuration Operators (a manager).  Anyone may connect; the connection
+// then belongs to that user.  disconnect, cr-response, the log's lines and
+// status's auth-* are for its owner and managers only: for anyone else the
+// log has no lines (next skips them) and status has no auth.
+//
 // A failed request replies ok=0 error=<text>.
 
 #pragma once

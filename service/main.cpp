@@ -101,6 +101,83 @@ void make_dirs()
 	}
 }
 
+// ---------------------------------------------------------------------
+// Who is asking
+//
+// Any interactive user may connect a profile.  Adding and removing
+// profiles is for managers: administrators and Network Configuration
+// Operators (S-1-5-32-556, the same SID on every Windows), counted with
+// the user's full token, so that the GUI need not run elevated.  A
+// session belongs to the user who connected it: only they and managers
+// see its log and sign-in, answer its challenge or disconnect it.
+
+struct Caller {
+	std::string sid; // empty: unknown, owns nothing
+	bool manager = false;
+
+	static Caller service() { return {"S-1-5-18", true}; }
+};
+
+// Is @tok (an impersonation token) in any of the groups that manage
+// profiles?
+bool is_manager(HANDLE tok)
+{
+	for (WELL_KNOWN_SID_TYPE t :
+	     {WinLocalSystemSid, WinBuiltinAdministratorsSid, WinBuiltinNetworkConfigurationOperatorsSid}) {
+		BYTE sid[SECURITY_MAX_SID_SIZE];
+		DWORD n = sizeof(sid);
+		BOOL member = FALSE;
+		if (CreateWellKnownSid(t, nullptr, sid, &n) && CheckTokenMembership(tok, sid, &member) &&
+		    member)
+			return true;
+	}
+	return false;
+}
+
+// The client of @pipe, from its token.  Under UAC an administrator's
+// (or an operator's) GUI runs with those groups for deny only; they are
+// then looked for in the linked, full token.
+Caller identify(HANDLE pipe)
+{
+	Caller c;
+	if (!ImpersonateNamedPipeClient(pipe))
+		return c;
+	HANDLE tok = nullptr;
+	BOOL ok = OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, TRUE, &tok);
+	if (!RevertToSelf())
+		TerminateProcess(GetCurrentProcess(), 1); // never go on as the client
+	if (!ok)
+		return c;
+
+	BYTE buf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+	DWORD n;
+	char *s = nullptr;
+	if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n) &&
+	    ConvertSidToStringSidA(((TOKEN_USER *)buf)->User.Sid, &s)) {
+		c.sid = s;
+		LocalFree(s);
+	}
+	c.manager = is_manager(tok);
+	TOKEN_LINKED_TOKEN linked = {};
+	if (!c.manager &&
+	    GetTokenInformation(tok, TokenLinkedToken, &linked, sizeof(linked), &n)) {
+		HANDLE dup = nullptr;
+		if (DuplicateToken(linked.LinkedToken, SecurityIdentification, &dup)) {
+			c.manager = is_manager(dup);
+			CloseHandle(dup);
+		}
+		CloseHandle(linked.LinkedToken);
+	}
+	CloseHandle(tok);
+	if (c.sid.empty())
+		c.manager = false;
+	return c;
+}
+
+const char NOT_OWNER[] = "this connection belongs to another user";
+const char NOT_MANAGER[] =
+	"this needs an administrator or a member of Network Configuration Operators";
+
 bool valid_name(const std::string &n)
 {
 	if (n.empty() || n.size() > 64 || n.front() == '.' || n.front() == ' ' ||
@@ -360,12 +437,12 @@ std::wstring handle_arg(HANDLE h)
 
 class Conn {
 public:
-	Msg status()
+	Msg status(const Caller &c)
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		Msg m = proto::ok();
 		m.set("state", state_).set("active", active_);
-		if (auth_pending_locked()) {
+		if (may_locked(c) && auth_pending_locked()) {
 			m.set("auth", std::to_string(auth_seq_)).set("auth-name", auth_name_);
 			if (!auth_peer_.empty())
 				m.set("auth-peer", auth_peer_);
@@ -396,7 +473,9 @@ public:
 	}
 
 	// Lines from @since on; with @wait_ms, wait that long for one to come.
-	Msg log(uint64_t since, DWORD wait_ms)
+	// Someone else's session's lines are left out: the reply then has no
+	// body, and next skips them.
+	Msg log(uint64_t since, DWORD wait_ms, const Caller &c)
 	{
 		std::unique_lock<std::mutex> l(mu_);
 		uint64_t epoch = epoch_;
@@ -407,6 +486,8 @@ public:
 			     });
 		Msg m = proto::ok();
 		uint64_t next = since;
+		if (!may_locked(c))
+			since = next = next_seq_;
 		for (auto &e : log_) {
 			if (e.first < since)
 				continue;
@@ -422,8 +503,10 @@ public:
 		return m;
 	}
 
-	Msg connect(const std::string &name)
+	Msg connect(const std::string &name, const Caller &c)
 	{
+		if (c.sid.empty())
+			return proto::error("cannot tell who is asking");
 		std::lock_guard<std::mutex> l(mu_);
 		if (state_ != "disconnected")
 			return proto::error("already connected to '" + active_ +
@@ -503,6 +586,7 @@ public:
 		cv_.notify_all();
 		state_ = "connecting";
 		active_ = name;
+		owner_ = c.sid;
 		proc_ = pi.hProcess;
 		chan_ = st.chan;
 		connected_.clear();
@@ -519,13 +603,15 @@ public:
 
 	// Ask uvpn to stop; the reader thread notices it exit.  It is killed
 	// if it does not stop in time.
-	Msg disconnect()
+	Msg disconnect(const Caller &c)
 	{
 		HANDLE proc = nullptr;
 		{
 			std::lock_guard<std::mutex> l(mu_);
 			if (state_ == "disconnected" || !proc_)
 				return proto::ok();
+			if (!may_locked(c))
+				return proto::error(NOT_OWNER);
 			if (state_ != "disconnecting") {
 				state_ = "disconnecting";
 				append_locked("uvpn-service: disconnecting");
@@ -544,9 +630,11 @@ public:
 	}
 
 	// The user's answer to the challenge uvpn passed on
-	Msg cr_response(const std::string &text)
+	Msg cr_response(const std::string &text, const Caller &c)
 	{
 		std::lock_guard<std::mutex> l(mu_);
+		if (!may_locked(c))
+			return proto::error(NOT_OWNER);
 		if (!chan_ || auth_challenge_.empty() || !auth_pending_locked())
 			return proto::error("no challenge to answer");
 		if (text.size() > 511 || text.find_first_of("\r\n", 0) != std::string::npos ||
@@ -561,7 +649,7 @@ public:
 	// Service stop: disconnect and wait for uvpn to be gone.
 	void shutdown()
 	{
-		disconnect();
+		disconnect(Caller::service());
 		for (int i = 0; i < (int)(STOP_WAIT_MS / 100) + 20; i++) {
 			{
 				std::lock_guard<std::mutex> l(mu_);
@@ -583,6 +671,12 @@ public:
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		net_.wipe_stale(setup::adapter_guid());
+	}
+
+	// May @c see and steer the session (the current one, or the last)?
+	bool may_locked(const Caller &c) const
+	{
+		return c.manager || (!c.sid.empty() && c.sid == owner_);
 	}
 
 	bool is_active(const std::string &name)
@@ -969,6 +1063,7 @@ private:
 	std::condition_variable cv_; // a line was added, or a new connection began
 	std::string state_ = "disconnected"; // connecting, connected, disconnecting
 	std::string active_;
+	std::string owner_; // the SID of the user who connected the last session
 	HANDLE proc_ = nullptr, job_ = nullptr;
 	HANDLE chan_ = nullptr; // our end of uvpn's channel
 	std::set<std::string> connected_; // servers uvpn reports up
@@ -1030,22 +1125,24 @@ Msg remove_profile(const std::string &name)
 	return proto::ok();
 }
 
-Msg handle(const Msg &req)
+Msg handle(const Msg &req, const Caller &c)
 {
 	std::string cmd = req.get("cmd");
 	if (cmd == "hello")
 		return proto::ok().set("version", std::to_string(proto::VERSION));
 	if (cmd == "status")
-		return g_conn->status();
+		return g_conn->status(c);
 	if (cmd == "log")
 		return g_conn->log(strtoull(req.get("since").c_str(), nullptr, 10),
-				   strtoul(req.get("wait").c_str(), nullptr, 10));
+				   strtoul(req.get("wait").c_str(), nullptr, 10), c);
 	if (cmd == "connect")
-		return g_conn->connect(req.get("name"));
+		return g_conn->connect(req.get("name"), c);
 	if (cmd == "disconnect")
-		return g_conn->disconnect();
+		return g_conn->disconnect(c);
 	if (cmd == "cr-response")
-		return g_conn->cr_response(req.get("text"));
+		return g_conn->cr_response(req.get("text"), c);
+	if ((cmd == "add" || cmd == "remove") && !c.manager)
+		return proto::error(NOT_MANAGER);
 	if (cmd == "add")
 		return add_profile(req);
 	if (cmd == "remove")
@@ -1085,7 +1182,9 @@ void serve_client(HANDLE pipe)
 		if (req.size() > proto::MAX_MSG)
 			break;
 		if (ok) {
-			std::string reply = handle(Msg::decode(req)).encode();
+			// a client can be impersonated once we have read from it
+			Caller c = identify(pipe);
+			std::string reply = handle(Msg::decode(req), c).encode();
 			if (reply.size() > proto::MAX_MSG)
 				reply = proto::error("reply too large").encode();
 			DWORD w;

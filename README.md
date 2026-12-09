@@ -61,8 +61,8 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   uvpn's output as the log (also written to `%ProgramData%\uvpn\uvpn.log`)
   for the GUI. The log is for people only: the service never acts on it;
 - keeps profiles in `%ProgramData%\uvpn\config`, readable by the service and
-  administrators only (uvpn itself cannot open them). Any interactive user
-  may add one, so a profile must carry its key material inline: options
+  administrators only (uvpn itself cannot open them). A profile must carry
+  its key material inline: options
   that make uvpn read a file (`ca`/`cert`/`key`/`tls-crypt`/`tls-crypt-v2
   FILE`, `auth-user-pass FILE`, `config`) and the ones the service sets
   (`helper`, `config-handle`, `dco-handle`) are refused; `dev tun` is
@@ -77,6 +77,14 @@ window keeps the tray icon; `--tray` starts in the tray (autostart).
 client sends one request and reads one reply (`CallNamedPipe`); a message is
 UTF-8 `key=value` lines, then optionally an empty line and a body. `hello`
 returns the protocol version.
+
+**Who may do what.** The service tells callers apart by their token. Any
+interactive user may connect a profile. Adding and removing profiles needs
+an administrator or a member of Network Configuration Operators
+(`S-1-5-32-556`), looked for in the user's full token, so that the GUI works
+without elevation. A connection belongs to the user who made it: only they
+and those managers see its log and sign-in request, answer its challenge or
+disconnect it. Others see only its state.
 
 **Installer** (`installer/uvpn.iss`, Inno Setup). Copies the three
 executables and the driver package, then runs `uvpn-service --install`,
