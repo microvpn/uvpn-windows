@@ -403,7 +403,8 @@ Msg Helper::handle(const Msg &req)
 		} else if (op == "notice-peer") {
 			Req r(req, {"peer", "kind", "state", "remote", "proto", "addr", "vpn4", "vpn6",
 				    "retry"});
-			check_peer(r);
+			if (!valid_label(r.str("peer")))
+				throw Fail{"EINVAL", "bad peer"};
 			static const std::set<std::string> kinds{"server", "mesh"},
 				states{"connecting", "up", "down", "waiting", "removed"};
 			if (!kinds.count(r.str("kind")))
