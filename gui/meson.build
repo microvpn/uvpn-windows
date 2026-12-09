@@ -6,11 +6,14 @@ gui_res = winmod.compile_resources('uvpn-gui.rc',
                        'icons/connecting.ico', 'icons/disconnected.ico'))
 
 executable('uvpn-gui',
-  'main.cpp', gui_res,
+  'main.cpp', 'canvas.cpp', 'format.cpp', 'model.cpp', 'views.cpp', gui_res,
   include_directories : common_inc,
   cpp_args            : win_args,
   win_subsystem       : 'windows',
   dependencies        : [cpp.find_library('comctl32'), cpp.find_library('comdlg32'),
                          cpp.find_library('shell32'), cpp.find_library('user32'),
-                         cpp.find_library('gdi32')],
+                         cpp.find_library('gdi32'), cpp.find_library('d2d1'),
+                         cpp.find_library('d3d11'), cpp.find_library('dxgi'),
+                         cpp.find_library('dcomp'), cpp.find_library('dwrite'),
+                         cpp.find_library('dwmapi')],
   install             : true)

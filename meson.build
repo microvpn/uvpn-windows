@@ -74,4 +74,11 @@ test('service', executable('uvpn-service-test',
   dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
                          cpp.find_library('shell32'), cpp.find_library('ws2_32')]))
 
+# The GUI's model (the status parsed, rates, peaks, the graph) and what it
+# says of it
+test('gui', executable('uvpn-gui-test',
+  'test/gui_test.cpp', 'gui/model.cpp', 'gui/format.cpp',
+  include_directories : [common_inc, include_directories('gui')],
+  cpp_args            : win_args))
+
 subdir('gui')

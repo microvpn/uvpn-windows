@@ -1,0 +1,353 @@
+// SPDX-License-Identifier: MPL-2.0
+
+#include "views.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "format.h"
+#include "util.h"
+
+using util::widen;
+
+namespace views {
+
+namespace col = canvas::colour;
+
+// ---------------------------------------------------------------------
+// Fonts and the painter
+
+bool Fonts::create(canvas::Canvas &c)
+{
+	title.Attach(c.text_format(26, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+	heading.Attach(c.text_format(17, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+	body.Attach(c.text_format(12.5f));
+	label.Attach(c.text_format(10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD));
+	// addresses line up in a fixed-pitch font: Windows 11's, else 10's
+	for (const wchar_t *family : {L"Cascadia Mono", L"Consolas"}) {
+		IDWriteFontCollection *fonts = nullptr;
+		UINT32 i;
+		BOOL found = FALSE;
+		if (SUCCEEDED(c.dwrite()->GetSystemFontCollection(&fonts))) {
+			fonts->FindFamilyName(family, &i, &found);
+			fonts->Release();
+		}
+		if (found) {
+			c.dwrite()->CreateTextFormat(family, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+						     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+						     11.5f, L"", &mono);
+			break;
+		}
+	}
+	return title && heading && body && label && mono;
+}
+
+Painter::Painter(canvas::Canvas &c, ID2D1DeviceContext *dc) : c_(c), dc_(dc)
+{
+	dc_->CreateSolidColorBrush(canvas::rgb(col::TEXT), &brush_);
+}
+
+ID2D1SolidColorBrush *Painter::brush(UINT32 colour, float alpha)
+{
+	brush_->SetColor(canvas::rgb(colour));
+	brush_->SetOpacity(alpha);
+	return brush_.Get();
+}
+
+void Painter::text(const std::string &s, IDWriteTextFormat *f, D2D1_RECT_F r, UINT32 colour,
+		   float alpha, DWRITE_TEXT_ALIGNMENT align)
+{
+	std::wstring w = widen(s);
+	f->SetTextAlignment(align);
+	dc_->DrawText(w.c_str(), (UINT32)w.size(), f, r, brush(colour, alpha),
+		      D2D1_DRAW_TEXT_OPTIONS_CLIP);
+	f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+}
+
+float Painter::text_height(const std::string &s, IDWriteTextFormat *f, float width, int *lines)
+{
+	std::wstring w = widen(s);
+	ComPtr<IDWriteTextLayout> tl;
+	DWRITE_TEXT_METRICS tm = {};
+	if (SUCCEEDED(c_.dwrite()->CreateTextLayout(w.c_str(), (UINT32)w.size(), f, width, 1e4f, &tl)))
+		tl->GetMetrics(&tm);
+	if (lines)
+		*lines = (int)tm.lineCount;
+	return tm.height;
+}
+
+void Painter::card(D2D1_RECT_F r, float fill)
+{
+	D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(r, 8, 8);
+	dc_->FillRoundedRectangle(rr, brush(0xffffff, fill));
+	dc_->DrawRoundedRectangle(rr, brush(0xffffff, 0.07f), 1);
+}
+
+ComPtr<ID2D1PathGeometry> Painter::diamond(D2D1_POINT_2F c, float r)
+{
+	ComPtr<ID2D1PathGeometry> g;
+	ComPtr<ID2D1GeometrySink> s;
+	if (FAILED(c_.d2d()->CreatePathGeometry(&g)) || FAILED(g->Open(&s)))
+		return nullptr;
+	s->BeginFigure({c.x, c.y - r}, D2D1_FIGURE_BEGIN_FILLED);
+	D2D1_POINT_2F pts[] = {{c.x + r, c.y}, {c.x, c.y + r}, {c.x - r, c.y}};
+	s->AddLines(pts, 3);
+	s->EndFigure(D2D1_FIGURE_END_CLOSED);
+	s->Close();
+	return g;
+}
+
+// ---------------------------------------------------------------------
+// The orb
+
+OrbState orb_state(const model::Model &m)
+{
+	if (m.state == "connected")
+		return OrbState::connected;
+	if (m.state == "connecting" || m.state == "disconnecting")
+		return OrbState::connecting;
+	return OrbState::idle;
+}
+
+void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t)
+{
+	UINT32 edge = s == OrbState::connected ? col::ACCENT : s == OrbState::connecting ? col::WARN
+											: col::IDLE;
+	UINT32 core = s == OrbState::connected ? col::DOWNLOAD : s == OrbState::connecting ? col::UPLOAD
+											 : col::IDLE;
+	ComPtr<ID2D1PathGeometry> outer = p.diamond(c, r), inner = p.diamond(c, r * 0.43f);
+	if (!outer || !inner)
+		return;
+	// a glow, breathing; faster while connecting; none while idle
+	if (s != OrbState::idle) {
+		double speed = s == OrbState::connected ? 1.6 : 4.0;
+		float pulse = 0.5f + 0.5f * (float)sin(t * speed);
+		for (int i = 6; i >= 1; i--)
+			p.dc()->DrawGeometry(outer.Get(),
+					     p.brush(edge, 0.035f * (7 - i) * (0.6f + 0.4f * pulse)),
+					     r * (0.065f + i * 0.087f));
+	}
+	p.dc()->DrawGeometry(outer.Get(), p.brush(edge, s == OrbState::idle ? 0.7f : 1), r * 0.076f);
+	p.dc()->FillGeometry(inner.Get(), p.brush(core, s == OrbState::idle ? 0.5f : 1));
+}
+
+// ---------------------------------------------------------------------
+// The graph
+
+void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f)
+{
+	p.card(r);
+	float l = r.left + 14, rt = r.right - 14, top = r.top + 34, bot = r.bottom - 12;
+	p.text("LAST 60 SECONDS", f.label.Get(), D2D1::RectF(l, r.top + 11, rt, top), col::TEXT_DIM,
+	       0.8f);
+	p.text("peak " + format::rate(std::max(m.peak.rx, m.peak.tx)), f.label.Get(),
+	       D2D1::RectF(l, r.top + 11, rt, top), col::TEXT_DIM, 0.8f,
+	       DWRITE_TEXT_ALIGNMENT_TRAILING);
+	for (int i = 1; i < 4; i++) {
+		float y = top + (bot - top) * i / 4;
+		p.dc()->DrawLine({l, y}, {rt, y}, p.brush(0xffffff, 0.06f), 1);
+	}
+	auto &h = m.history;
+	if (h.size() < 2)
+		return;
+	// at least 1 KB/s full height: an idle tunnel stays flat
+	double peak = std::max({m.peak.rx, m.peak.tx, 1024.0});
+	size_t n = model::Model::HISTORY, off = n - h.size();
+	ID2D1Factory *factory;
+	p.dc()->GetFactory(&factory);
+	for (int k = 0; k < 2; k++) {
+		UINT32 c = k == 0 ? col::DOWNLOAD : col::UPLOAD;
+		auto pt = [&](size_t i) {
+			double v = k == 0 ? h[i].rx : h[i].tx;
+			return D2D1_POINT_2F{l + (rt - l) * (off + i) / (n - 1),
+					     bot - (float)(v / peak) * (bot - top) * 0.92f};
+		};
+		ComPtr<ID2D1PathGeometry> line, area;
+		ComPtr<ID2D1GeometrySink> s, sa;
+		factory->CreatePathGeometry(&line);
+		factory->CreatePathGeometry(&area);
+		if (!line || !area || FAILED(line->Open(&s)) || FAILED(area->Open(&sa)))
+			continue;
+		s->BeginFigure(pt(0), D2D1_FIGURE_BEGIN_HOLLOW);
+		sa->BeginFigure({pt(0).x, bot}, D2D1_FIGURE_BEGIN_FILLED);
+		sa->AddLine(pt(0));
+		for (size_t i = 1; i < h.size(); i++) {
+			// smooth: the control points halfway across
+			D2D1_POINT_2F a = pt(i - 1), b = pt(i);
+			D2D1_BEZIER_SEGMENT seg = {{(a.x + b.x) / 2, a.y}, {(a.x + b.x) / 2, b.y}, b};
+			s->AddBezier(seg);
+			sa->AddBezier(seg);
+		}
+		sa->AddLine({pt(h.size() - 1).x, bot});
+		s->EndFigure(D2D1_FIGURE_END_OPEN);
+		sa->EndFigure(D2D1_FIGURE_END_CLOSED);
+		s->Close();
+		sa->Close();
+		ComPtr<ID2D1GradientStopCollection> stops;
+		ComPtr<ID2D1LinearGradientBrush> fill;
+		D2D1_GRADIENT_STOP st[] = {{0, canvas::rgb(c, 0.32f)}, {1, canvas::rgb(c, 0)}};
+		p.dc()->CreateGradientStopCollection(st, 2, &stops);
+		if (stops && SUCCEEDED(p.dc()->CreateLinearGradientBrush({{0, top}, {0, bot}},
+									 stops.Get(), &fill)))
+			p.dc()->FillGeometry(area.Get(), fill.Get());
+		p.dc()->DrawGeometry(line.Get(), p.brush(c), 1.8f);
+	}
+	factory->Release();
+}
+
+// ---------------------------------------------------------------------
+// The peers
+
+bool PeerList::expanded(const model::Peer &p) const
+{
+	return count_ <= FEW ? !closed_.count(p.name) : p.name == open_;
+}
+
+std::string PeerList::details(Painter &p, const model::Peer &peer, const Fonts &f, float width,
+			      float *height, bool *cut) const
+{
+	std::string t = peer.remote.empty() ? "no address yet" : peer.remote + " / " + peer.proto;
+	if (peer.uptime >= 0)
+		t += "   up " + format::duration(peer.uptime);
+	if (!peer.vpn4.empty() || !peer.vpn6.empty())
+		t += "\n" + peer.vpn4 + (peer.vpn4.empty() || peer.vpn6.empty() ? "" : "   ") +
+		     peer.vpn6;
+	std::string dns = format::dns(peer, [&](const std::string &line) {
+		int lines;
+		p.text_height(line, f.mono.Get(), width, &lines);
+		return lines <= 2;
+	});
+	*cut = dns.find(" more") != std::string::npos || dns.find(" +") != std::string::npos;
+	if (!dns.empty())
+		t += "\n" + dns;
+	*height = p.text_height(t, f.mono.Get(), width) + 8;
+	return t;
+}
+
+void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const Fonts &f)
+{
+	count_ = m.peers.size();
+	std::vector<const model::Peer *> peers = format::sorted(m.peers);
+	float width = area.right - area.left, text_w = width - 40;
+
+	// every row's height first, for the scrolling
+	std::vector<float> heights;
+	content_ = 0;
+	for (auto *peer : peers) {
+		float h = ROW, dh = 0;
+		bool cut;
+		if (expanded(*peer)) {
+			details(p, *peer, f, text_w, &dh, &cut);
+			h += dh;
+		}
+		heights.push_back(h);
+		content_ += h;
+	}
+	float visible = area.bottom - area.top;
+	scroll_ = std::max(0.0f, std::min(scroll_, content_ - visible));
+	if (peers.empty())
+		return;
+	p.card(D2D1::RectF(area.left, area.top, area.right, area.top + std::min(content_, visible)));
+
+	hits_.clear();
+	p.dc()->PushAxisAlignedClip(area, D2D1_ANTIALIAS_MODE_ALIASED);
+	float x = area.left, y = area.top - scroll_;
+	float line_h = p.text_height("X", f.mono.Get(), text_w);
+	for (size_t i = 0; i < peers.size(); i++) {
+		const model::Peer &peer = *peers[i];
+		float h = heights[i];
+		if (y + h < area.top || y > area.bottom) {
+			y += h;
+			continue;
+		}
+		bool open = expanded(peer), up = peer.state == "up";
+		Hit hit{D2D1::RectF(x, y, area.right, y + ROW), {}, peer.name, {}};
+		if (open)
+			p.dc()->FillRectangle(D2D1::RectF(x, y, area.right, y + h), p.brush(0xffffff, 0.035f));
+		if (i)
+			p.dc()->DrawLine({x + 12, y}, {area.right - 12, y}, p.brush(0xffffff, 0.06f), 1);
+		UINT32 dot = up ? col::ACCENT : peer.state == "connecting" ? col::WARN : col::IDLE;
+		p.dc()->FillEllipse(D2D1::Ellipse({x + 16, y + ROW / 2}, 3.5f, 3.5f), p.brush(dot));
+		if (peer.redirect)
+			p.dc()->FillRectangle(D2D1::RectF(x, y + 8, x + 2.5f, y + ROW - 8), p.brush(dot));
+
+		float ty = y + 8.5f;
+		p.text(format::name(peer, m.active), f.body.Get(), D2D1::RectF(x + 28, ty, x + 146, y + ROW),
+		       up ? col::TEXT : col::TEXT_DIM);
+		p.text(format::tag(peer), f.label.Get(), D2D1::RectF(x + 150, y + 11, x + 260, y + ROW),
+		       peer.redirect ? col::ACCENT : col::TEXT_DIM, peer.redirect ? 1 : 0.6f);
+		if (up) {
+			p.text("\xe2\x86\x93 " + format::rate(peer.rate.rx), f.body.Get(),
+			       D2D1::RectF(area.right - 186, ty, area.right - 106, y + ROW), col::DOWNLOAD,
+			       1, DWRITE_TEXT_ALIGNMENT_TRAILING);
+			p.text("\xe2\x86\x91 " + format::rate(peer.rate.tx), f.body.Get(),
+			       D2D1::RectF(area.right - 96, ty, area.right - 16, y + ROW), col::UPLOAD, 1,
+			       DWRITE_TEXT_ALIGNMENT_TRAILING);
+		} else {
+			p.text(format::state(peer), f.body.Get(),
+			       D2D1::RectF(area.right - 186, ty, area.right - 16, y + ROW),
+			       peer.state == "connecting" ? col::WARN : col::TEXT_DIM, 0.9f,
+			       DWRITE_TEXT_ALIGNMENT_TRAILING);
+		}
+		if (open) {
+			float dh;
+			bool cut;
+			std::string t = details(p, peer, f, text_w, &dh, &cut);
+			p.text(t, f.mono.Get(), D2D1::RectF(x + 28, y + ROW - 4, x + 28 + text_w, y + h),
+			       col::TEXT_DIM);
+			if (cut) {
+				// the DNS is the last one or two lines
+				hit.dns = D2D1::RectF(x + 28, y + ROW - 4 + dh - 8 - 2 * line_h,
+						      x + 28 + text_w, y + h);
+				hit.dns_full = format::dns_full(peer);
+			}
+		}
+		hits_.push_back(hit);
+		y += h;
+	}
+	p.dc()->PopAxisAlignedClip();
+
+	// where the view is, when it scrolls
+	if (content_ > visible) {
+		float frac = visible / content_;
+		float top = area.top + (visible - visible * frac) * (scroll_ / (content_ - visible));
+		p.dc()->FillRoundedRectangle(
+			D2D1::RoundedRect(D2D1::RectF(area.right - 4, top + 4, area.right - 2,
+						      top + visible * frac - 4),
+					  1, 1),
+			p.brush(0xffffff, 0.25f));
+	}
+}
+
+namespace {
+bool inside(const D2D1_RECT_F &r, D2D1_POINT_2F pt)
+{
+	return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
+}
+} // namespace
+
+bool PeerList::click(D2D1_POINT_2F pt)
+{
+	for (auto &h : hits_) {
+		if (!inside(h.row, pt))
+			continue;
+		if (count_ <= FEW) {
+			if (!closed_.erase(h.name))
+				closed_.insert(h.name);
+		} else {
+			open_ = open_ == h.name ? "" : h.name;
+		}
+		return true;
+	}
+	return false;
+}
+
+std::string PeerList::tooltip(D2D1_POINT_2F pt) const
+{
+	for (auto &h : hits_)
+		if (!h.dns_full.empty() && inside(h.dns, pt))
+			return h.dns_full;
+	return {};
+}
+
+} // namespace views

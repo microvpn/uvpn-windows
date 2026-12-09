@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: MPL-2.0
+// What the GUI shows, from the service's status (common/proto.h): the
+// session, its peers, and what follows from polling them: rates, peaks
+// and a minute of traffic for the graph.  No windows here: the unit tests
+// drive it with made-up statuses and clocks.
+
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "proto.h"
+
+namespace model {
+
+struct Rate {
+	double rx = 0, tx = 0; // bytes per second
+};
+
+struct Peer {
+	std::string name; // "profile" for the one at the top of the profile
+	std::string kind, state, remote, proto, addr, vpn4, vpn6;
+	uint64_t rx = 0, tx = 0; // bytes, while up
+	int retry = -1;          // seconds to the next attempt, while down
+	int uptime = -1;         // seconds, while up
+	bool redirect = false;   // its server carries all traffic
+	std::vector<std::string> dns, domains; // no domains: for all names
+	Rate rate;
+};
+
+// One peer field of the status: "name key=value key=value"
+Peer parse_peer(const std::string &line);
+
+class Model {
+public:
+	static constexpr size_t HISTORY = 60; // seconds in the graph
+
+	// A status (or a failed call) at @now_ms, a monotonic clock.  The rates
+	// move on once a second has passed since the last sample: polls may
+	// come more often, or late (then each missed second gets the average)
+	void update(const proto::Msg &st, uint64_t now_ms);
+
+	bool service_up = false;
+	std::string error; // why not, then
+	std::string state = "disconnected", active;
+	int uptime = -1; // seconds connected, while connected
+	bool dns_block = false;
+	std::vector<std::string> profiles;
+	std::vector<Peer> peers;
+	std::string auth_seq, auth_name, auth_peer, auth_url, auth_challenge;
+	bool auth_echo = false;
+
+	// over the peers up
+	uint64_t rx = 0, tx = 0;
+	Rate rate;
+	// oldest first, one a second; peak: the most of each in it
+	std::deque<Rate> history;
+	Rate peak;
+
+	int peers_up() const;
+
+private:
+	void sample(uint64_t now_ms);
+
+	// the counters at the last sample, by peer name
+	struct Seen {
+		std::string name;
+		uint64_t rx, tx;
+	};
+	std::vector<Seen> seen_;
+	uint64_t sample_at_ = 0; // 0: none yet
+};
+
+} // namespace model
