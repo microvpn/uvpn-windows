@@ -41,14 +41,23 @@ else
 	filter="Name=tag:e2e-run,Values=$RUN"
 fi
 
-# a group can go once no instance uses it any more
+# a group can go once no instance uses it any more.  The sweep leaves one
+# in use: it may be another run's, going on at the same time
 status=0
+[ "${1:-}" = --sweep ] && tries=1 || tries=6
 for sg in $(aws ec2 describe-security-groups --filters "$filter" --query 'SecurityGroups[].GroupId' --output text); do
 	ok=
-	for i in 1 2 3 4 5 6; do
+	for i in $(seq $tries); do
 		aws ec2 delete-security-group --group-id "$sg" > /dev/null 2>&1 && { ok=1; break; }
 		sleep 10
 	done
-	[ -n "$ok" ] && echo "deleted $sg" || { echo "cannot delete $sg (still in use?)"; status=1; }
+	if [ -n "$ok" ]; then
+		echo "deleted $sg"
+	elif [ "${1:-}" = --sweep ]; then
+		echo "left $sg: still in use"
+	else
+		echo "cannot delete $sg (still in use?)"
+		status=1
+	fi
 done
 exit $status
