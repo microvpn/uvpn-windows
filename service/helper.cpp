@@ -366,6 +366,18 @@ Msg Helper::handle(const Msg &req)
 			Req r(req, {"name"});
 			if (!net_.dns_clear(r.str("name")))
 				throw Fail{"ENOENT", "no DNS for that name"};
+		} else if (op == "dns-block") {
+			Req r(req, {"name"});
+			std::string name = r.str("name");
+			if (!valid_label(name))
+				throw Fail{"EINVAL", "bad name"};
+			if (!net_.has_block(name) && net_.block_count() >= MAX_DNS_NAMES)
+				throw Fail{"ENOSPC", "too many DNS block names"};
+			check(net_.dns_block(name), "DNS block for " + name);
+		} else if (op == "dns-unblock") {
+			Req r(req, {"name"});
+			if (!net_.dns_unblock(r.str("name")))
+				throw Fail{"ENOENT", "no DNS block for that name"};
 		} else if (op == "notice-connected") {
 			Req r(req, keys({"name", "remote", "addr4", "addr6", "gw4", "gw6"}));
 			if (!valid_label(r.str("name")))

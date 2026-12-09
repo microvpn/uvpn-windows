@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: MPL-2.0
+// uvpn-service: the DNS block.  WFP filters that block DNS (TCP and UDP
+// to port 53, IPv4 and IPv6) on every interface but one, the session's
+// adapter, as OpenVPN's --block-outside-dns does.  Unlike OpenVPN, no
+// program is let through, uvpn included: its name lookups come from the DNS
+// client service anyway, so a server on port 53 is the only thing that
+// would need it, and such a server cannot carry a full tunnel: the block
+// would cut it.
+//
+// The filters live in a dynamic WFP session: closing it, or the service
+// process ending for any reason, removes them, so nothing is left to clean
+// up after a crash.
+
+#pragma once
+
+#include <winsock2.h>
+#include <windows.h>
+#include <ifdef.h>
+
+class DnsBlock {
+public:
+	~DnsBlock() { off(); }
+
+	// Block DNS on every interface but @luid.  NO_ERROR or a Win32 error;
+	// on error nothing is left in place.
+	DWORD on(const NET_LUID &luid);
+	void off();
+	bool is_on() const { return engine_ != nullptr; }
+
+private:
+	HANDLE engine_ = nullptr;
+};

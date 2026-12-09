@@ -66,7 +66,7 @@ struct FakeNet : NetOps {
 	std::vector<Addr> addrs_;
 	size_t routes = 0;
 	bool redirect = false;
-	std::set<std::string> dns;
+	std::set<std::string> dns, blocks;
 
 	DWORD did(const std::string &c)
 	{
@@ -134,11 +134,24 @@ struct FakeNet : NetOps {
 		did("dns-clear " + name);
 		return dns.erase(name) != 0;
 	}
+	DWORD dns_block(const std::string &name) override
+	{
+		if (!fail)
+			blocks.insert(name);
+		return did("dns-block " + name);
+	}
+	bool dns_unblock(const std::string &name) override
+	{
+		did("dns-unblock " + name);
+		return blocks.erase(name) != 0;
+	}
 	const std::vector<Addr> &addrs() const override { return addrs_; }
 	size_t route_count() const override { return routes; }
 	bool redirecting() const override { return redirect; }
 	size_t dns_count() const override { return dns.size(); }
 	bool has_dns(const std::string &name) const override { return dns.count(name) != 0; }
+	size_t block_count() const override { return blocks.size(); }
+	bool has_block(const std::string &name) const override { return blocks.count(name) != 0; }
 };
 
 // A helper with a session, after hello, with 10.8.0.2/24 and fd00::2/64 on
@@ -366,6 +379,30 @@ void test_helper_dns()
 	CHECK_EQ(r.run("op=dns-clear\nname=serverA\n"), "ENOENT");
 }
 
+void test_helper_dns_block()
+{
+	Rig r;
+	CHECK_EQ(r.run("op=dns-block\nname=a b\n"), "EINVAL");
+	CHECK_EQ(r.run("op=dns-block\n"), "EINVAL"); // no name
+	CHECK_EQ(r.run("op=dns-unblock\nname=serverA\n"), "ENOENT");
+	CHECK_EQ(r.run("op=dns-block\nname=serverA\n"), "ok");
+	CHECK_EQ(r.net.calls.back(), "dns-block serverA");
+	// a block needs no DNS rule, and is not one
+	CHECK(!r.net.has_dns("serverA"));
+	CHECK_EQ(r.run("op=dns-clear\nname=serverA\n"), "ENOENT");
+	// at most 8 names; blocking one again is no new one
+	for (int i = 1; i < 8; i++)
+		CHECK_EQ(r.run("op=dns-block\nname=n" + std::to_string(i) + "\n"), "ok");
+	CHECK_EQ(r.run("op=dns-block\nname=n9\n"), "ENOSPC");
+	CHECK_EQ(r.run("op=dns-block\nname=serverA\n"), "ok");
+	CHECK_EQ(r.run("op=dns-unblock\nname=serverA\n"), "ok");
+	CHECK_EQ(r.run("op=dns-unblock\nname=serverA\n"), "ENOENT");
+	// a failure comes back as an error
+	r.net.fail = ERROR_ACCESS_DENIED;
+	CHECK_EQ(r.run("op=dns-block\nname=serverA\n"), "EPERM");
+	CHECK(!r.net.has_block("serverA"));
+}
+
 void test_helper_notices()
 {
 	Rig r;
@@ -467,6 +504,7 @@ int main()
 	test_helper_routes();
 	test_helper_redirect();
 	test_helper_dns();
+	test_helper_dns_block();
 	test_helper_notices();
 	test_valid_name();
 	test_check_profile();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// uvpn-service: addresses, routes, redirect-gateway and DNS (NRPT) for a
-// uvpn session; see netcfg.h.
+// uvpn-service: addresses, routes, redirect-gateway, DNS (NRPT) and
+// the DNS block for a uvpn session; see netcfg.h.
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -299,6 +299,11 @@ void NetConfig::end()
 		names.push_back(n.first);
 	for (auto &n : names)
 		dns_clear(n);
+	if (!blocks_.empty()) {
+		blocks_.clear();
+		wfp_.off();
+		log_("uvpn-service: DNS outside the tunnel no longer blocked");
+	}
 	bypass_del_all(); // anything a failed step left
 	if (have_luid_)
 		flush(luid_); // our routes and addresses
@@ -707,3 +712,31 @@ bool NetConfig::dns_clear(const std::string &name)
 	return true;
 }
 
+
+// ---------------------------------------------------------------------
+// The DNS block
+
+DWORD NetConfig::dns_block(const std::string &name)
+{
+	if (!wfp_.is_on()) {
+		if (DWORD err = wfp_.on(luid_)) {
+			log_("uvpn-service: failed: blocking DNS outside the tunnel: " +
+			     util::win_error(err));
+			return err;
+		}
+		log_("uvpn-service: DNS outside the tunnel blocked (for " + name + ")");
+	}
+	blocks_.insert(name);
+	return NO_ERROR;
+}
+
+bool NetConfig::dns_unblock(const std::string &name)
+{
+	if (!blocks_.erase(name))
+		return false;
+	if (blocks_.empty()) {
+		wfp_.off();
+		log_("uvpn-service: DNS outside the tunnel no longer blocked");
+	}
+	return true;
+}

@@ -11,6 +11,8 @@
 // route.
 // dns_set() adds an NRPT rule sending the domains (all names if none) to
 // the servers.
+// dns_block() blocks DNS outside the adapter (wfp.h) while any name has a
+// block.
 
 #pragma once
 
@@ -21,10 +23,12 @@
 
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "netops.h"
+#include "wfp.h"
 
 class NetConfig : public NetOps {
 public:
@@ -59,11 +63,15 @@ public:
 	DWORD dns_set(const std::string &name, const std::vector<std::string> &servers,
 		      const std::vector<std::string> &domains) override;
 	bool dns_clear(const std::string &name) override;
+	DWORD dns_block(const std::string &name) override;
+	bool dns_unblock(const std::string &name) override;
 	const std::vector<Addr> &addrs() const override { return addrs_; }
 	size_t route_count() const override { return routes_.size(); }
 	bool redirecting() const override { return redirect_[0] || redirect_[1]; }
 	size_t dns_count() const override { return nrpt_.size(); }
 	bool has_dns(const std::string &name) const override { return nrpt_.count(name) != 0; }
+	size_t block_count() const override { return blocks_.size(); }
+	bool has_block(const std::string &name) const override { return blocks_.count(name) != 0; }
 
 	bool has_route(const SOCKADDR_INET &dst, int prefix) const;
 
@@ -91,4 +99,6 @@ private:
 	std::vector<SOCKADDR_INET> servers_; // server_seen()
 	std::map<std::string, std::wstring> nrpt_; // name: the rule's key
 	int nrpt_seq_ = 0;
+	std::set<std::string> blocks_; // names with dns_block()
+	DnsBlock wfp_;
 };

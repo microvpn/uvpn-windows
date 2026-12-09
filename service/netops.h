@@ -46,6 +46,10 @@ public:
 	virtual DWORD dns_set(const std::string &name, const std::vector<std::string> &servers,
 			      const std::vector<std::string> &domains) = 0;
 	virtual bool dns_clear(const std::string &name) = 0;
+	// The DNS block for @name: DNS (port 53) is blocked outside the
+	// adapter while any name has a block
+	virtual DWORD dns_block(const std::string &name) = 0;
+	virtual bool dns_unblock(const std::string &name) = 0;
 
 	// What this session added, for the helper's checks
 	struct Addr {
@@ -57,4 +61,6 @@ public:
 	virtual bool redirecting() const = 0;
 	virtual size_t dns_count() const = 0;
 	virtual bool has_dns(const std::string &name) const = 0;
+	virtual size_t block_count() const = 0;
+	virtual bool has_block(const std::string &name) const = 0;
 };
