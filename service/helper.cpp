@@ -209,7 +209,7 @@ bool parse_u64(const std::string &s)
 	return true;
 }
 
-// The peer a notice is about (version 2)
+// The peer a notice is about
 void check_peer(const Req &r)
 {
 	if (r.has("peer") && !valid_label(r.str("peer")))
@@ -231,18 +231,21 @@ Msg Helper::handle(const Msg &req)
 			throw Fail{"EIO", "no session"};
 		if (op != "hello" && !hello_)
 			throw Fail{"EINVAL", "hello first"};
-		// a notice's keys, and in version 2 the peer it is about
-		auto keys = [this](std::vector<const char *> k) {
-			if (version_ >= 2)
-				k.push_back("peer");
+		// a notice's keys, and the peer it is about
+		auto keys = [](std::vector<const char *> k) {
+			k.push_back("peer");
 			return k;
 		};
 
 		if (op == "hello") {
+			// uvpn and the helper ship together: the version must
+			// be exactly ours
 			Req r(req, {"version"});
-			long v = r.num("version", 1, 999999);
+			if (r.num("version", 1, 999999) != VERSION)
+				throw Fail{"EINVAL", "protocol version " + r.str("version") +
+							     ", the helper speaks " +
+							     std::to_string(VERSION)};
 			hello_ = true;
-			version_ = v < VERSION ? (int)v : VERSION;
 			NET_LUID luid = net_.luid();
 			wchar_t alias[NDIS_IF_MAX_STRING_SIZE + 1] = L"";
 			NET_IFINDEX index = 0;
@@ -254,7 +257,7 @@ Msg Helper::handle(const Msg &req)
 			row.InterfaceLuid = luid;
 			ULONG mtu = GetIpInterfaceEntry(&row) == NO_ERROR ? row.NlMtu : 1500;
 			reply.set("status", "ok")
-				.set("version", std::to_string(version_))
+				.set("version", std::to_string(VERSION))
 				.set("ifname", util::narrow(alias))
 				.set("ifindex", std::to_string(index))
 				.set("mtu", std::to_string(mtu));
@@ -397,7 +400,7 @@ Msg Helper::handle(const Msg &req)
 			if (r.has("peer"))
 				check_peer(r);
 			notice_(req);
-		} else if (op == "notice-peer" && version_ >= 2) {
+		} else if (op == "notice-peer") {
 			Req r(req, {"peer", "kind", "state", "remote", "proto", "addr", "vpn4", "vpn6",
 				    "retry"});
 			check_peer(r);

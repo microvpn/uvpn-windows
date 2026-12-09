@@ -28,5 +28,4 @@ private:
 	NetConfig &net_;
 	Notice notice_;
 	bool hello_ = false;
-	int version_ = 1; // agreed in hello
 };

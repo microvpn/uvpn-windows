@@ -764,8 +764,7 @@ private:
 		}
 	}
 
-	// The state of one peer of the profile (helper protocol version 2), in
-	// the profile's order
+	// The state of one peer of the profile, in the profile's order
 	struct Peer {
 		std::string name, kind, state, remote, proto, addr, vpn4, vpn6;
 		std::string rx = "0", tx = "0";
@@ -831,9 +830,9 @@ private:
 		update_state_locked();
 	}
 
-	// connecting <-> connected.  With per-peer state (version 2) the profile
+	// connecting <-> connected.  Once uvpn reports its peers, the profile
 	// is connected while its top-level peer is up, or for a mesh-only
-	// profile while any peer is; before that, while any server is.
+	// profile while any peer is; until then, while any server is.
 	void update_state_locked()
 	{
 		if (state_ != "connecting" && state_ != "connected")
@@ -973,7 +972,7 @@ private:
 	HANDLE proc_ = nullptr, job_ = nullptr;
 	HANDLE chan_ = nullptr; // our end of uvpn's channel
 	std::set<std::string> connected_; // servers uvpn reports up
-	std::vector<Peer> peers_;         // version 2: every peer of the profile
+	std::vector<Peer> peers_;         // every peer of the profile
 	bool peers_full_ = false;
 	// the last authentication uvpn asked for: a URL to open or a challenge
 	std::string auth_name_, auth_peer_, auth_url_, auth_challenge_;
