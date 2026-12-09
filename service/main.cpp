@@ -228,23 +228,36 @@ std::string check_profile(const std::string &text)
 		return "the profile is too large";
 	if (text.find('\0') != std::string::npos)
 		return "the profile is not a text file";
-	std::istringstream in(text);
+	// uvpn drops every '\r' before it parses (config_read_fp()); read
+	// what it reads
+	std::string plain = text;
+	plain.erase(std::remove(plain.begin(), plain.end(), '\r'), plain.end());
+	std::istringstream in(plain);
 	std::string line, inline_tag;
 	int n = 0;
 	while (std::getline(in, line)) {
 		n++;
+		std::string where = " (line " + std::to_string(n) + ")";
+
+		// An inline block ends only at a line that is "</tag>" and
+		// blanks, as uvpn reads it; more on that line is an error there
+		// too.  Ending a block where uvpn would not is safe (its options
+		// are then only data to uvpn), the other way round is not.
+		if (!inline_tag.empty()) {
+			std::string closing = "</" + inline_tag + ">";
+			if (line.compare(0, closing.size(), closing) == 0) {
+				if (line.find_first_not_of(" \t\r", closing.size()) != std::string::npos)
+					return "text after " + closing + where;
+				inline_tag.clear();
+			}
+			continue;
+		}
+
 		size_t b = line.find_first_not_of(" \t\r");
 		if (b == std::string::npos)
 			continue;
 		size_t e = line.find_last_not_of(" \t\r");
 		line = line.substr(b, e - b + 1);
-		std::string where = " (line " + std::to_string(n) + ")";
-
-		if (!inline_tag.empty()) {
-			if (lower(line) == "</" + inline_tag + ">")
-				inline_tag.clear();
-			continue;
-		}
 		if (line[0] == '#' || line[0] == ';')
 			continue;
 		if (line[0] == '<') {
@@ -255,7 +268,7 @@ std::string check_profile(const std::string &text)
 			    tag == "</peer>")
 				continue;
 			if (tag.size() > 2 && tag.back() == '>' && tag[1] != '/')
-				inline_tag = tag.substr(1, tag.size() - 2);
+				inline_tag = line.substr(1, line.size() - 2); // as written
 			continue;
 		}
 
