@@ -102,6 +102,30 @@ FILE|remove NAME` for scripting and testing, and with the registry value
 place: it reports what its token allows and sends the requests in the
 profile, for testing the helper without uvpn.
 
+## Tested
+
+What has been tried end to end, and the release it was last tried for.
+The clients were Windows 10 22H2 (a VM) and Windows Server 2025 (on AWS),
+so both builds of the driver; the servers were OpenVPN 2.7 on Linux, on
+AWS.  For 0.1.2 the tests ran during its development; after the last change
+to the service before the tag (splitting its code into files) the two
+servers, uvpn ending and a misbehaving uvpn were tried again.
+
+| What | How | Last |
+| --- | --- | --- |
+| Full tunnel | `redirect-gateway`, IPv4 and IPv6 inside the tunnel; all traffic leaves through the server, the server itself is reached outside the tunnel | 0.1.2 |
+| IPv6 transport | connecting to the server over IPv6, full tunnel on top | 0.1.2 |
+| Two servers at once, split DNS | one profile with two `<peer>` servers, each pushing its own DNS server for its own domain: `resource.serverA.vpn` and `resource.serverB.vpn` resolve and load, each through its server | 0.1.2 |
+| A pushed route that covers the server | the server stays reachable outside the tunnel | 0.1.1 |
+| Who may do what | a standard user connects, but cannot add or remove profiles | 0.1.2 |
+| uvpn ends | disconnect, or uvpn killed: addresses, routes and DNS rules are gone at once | 0.1.2 |
+| A misbehaving uvpn | it cannot start other processes; closing its output does not end the session early | 0.1.2 |
+| The service crashes | Windows restarts it every time, and it removes what the crashed run left | 0.1.2 |
+| The data folder made by someone else | a folder or junction at `%ProgramData%\uvpn` created by a user beforehand is moved aside, never used | 0.1.2 |
+
+Profile checks, the helper's checks of uvpn's requests and the message
+format have unit tests (`meson test`), which CI runs.
+
 ## Building
 
 Windows only, MSVC only (as libdco and uvpn). Everything links statically
