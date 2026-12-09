@@ -1,0 +1,192 @@
+// uvpn-service: the GUI's pipe (pipe.h).
+
+#include <windows.h>
+
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <thread>
+
+#include "caller.h"
+#include "pipe.h"
+#include "profiles.h"
+#include "proto.h"
+#include "sd.h"
+#include "session.h"
+#include "util.h"
+
+using proto::Msg;
+
+namespace {
+
+// The pipe: SYSTEM, administrators, and interactive users, who may read
+// and write but not create instances.
+constexpr wchar_t SDDL_PIPE[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019b;;;IU)";
+
+Msg add_profile(const Msg &req)
+{
+	std::string name = req.get("name");
+	if (!valid_name(name))
+		return proto::error("invalid profile name '" + name +
+				    "': use letters, digits, space, '-', '_' and '.'");
+	std::string err = check_profile(req.body);
+	if (!err.empty())
+		return proto::error(err);
+
+	std::wstring path = profile_path(name), tmp = path + L".tmp";
+	HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+			       FILE_ATTRIBUTE_NORMAL, nullptr);
+	if (h == INVALID_HANDLE_VALUE)
+		return proto::error("cannot write the profile: " + util::win_error(GetLastError()));
+	DWORD n;
+	BOOL ok = WriteFile(h, req.body.data(), (DWORD)req.body.size(), &n, nullptr);
+	CloseHandle(h);
+	if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), 0)) {
+		DWORD e = GetLastError();
+		DeleteFileW(tmp.c_str());
+		if (e == ERROR_ALREADY_EXISTS)
+			return proto::error("a profile named '" + name + "' already exists");
+		return proto::error("cannot write the profile: " + util::win_error(e));
+	}
+	return proto::ok();
+}
+
+Msg remove_profile(const std::string &name, Session &session)
+{
+	if (!valid_name(name))
+		return proto::error("no profile '" + name + "'");
+	if (session.is_active(name))
+		return proto::error("'" + name + "' is connected: disconnect first");
+	if (!DeleteFileW(profile_path(name).c_str()))
+		return proto::error("cannot remove '" + name +
+				    "': " + util::win_error(GetLastError()));
+	return proto::ok();
+}
+
+Msg handle(const Msg &req, const Caller &c, Session &session)
+{
+	std::string cmd = req.get("cmd");
+	if (cmd == "hello")
+		return proto::ok().set("version", std::to_string(proto::VERSION));
+	if (cmd == "status")
+		return session.status(c);
+	if (cmd == "log")
+		return session.log(strtoull(req.get("since").c_str(), nullptr, 10),
+				   strtoul(req.get("wait").c_str(), nullptr, 10), c);
+	if (cmd == "connect")
+		return session.connect(req.get("name"), c);
+	if (cmd == "disconnect")
+		return session.disconnect(c);
+	if (cmd == "cr-response")
+		return session.cr_response(req.get("text"), c);
+	if ((cmd == "add" || cmd == "remove") && !c.manager)
+		return proto::error(NOT_MANAGER);
+	if (cmd == "add")
+		return add_profile(req);
+	if (cmd == "remove")
+		return remove_profile(req.get("name"), session);
+	return proto::error("unknown command '" + cmd + "'");
+}
+
+// Blocking ReadFile/WriteFile on an overlapped pipe handle.
+BOOL pipe_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n)
+{
+	OVERLAPPED ov = {};
+	ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	BOOL ok = write ? WriteFile(pipe, buf, len, nullptr, &ov)
+			: ReadFile(pipe, buf, len, nullptr, &ov);
+	if (ok || GetLastError() == ERROR_IO_PENDING || GetLastError() == ERROR_MORE_DATA) {
+		if (WaitForSingleObject(ov.hEvent, 5000) != WAIT_OBJECT_0) {
+			CancelIo(pipe);
+			WaitForSingleObject(ov.hEvent, INFINITE);
+		}
+		ok = GetOverlappedResult(pipe, &ov, n, FALSE);
+	}
+	DWORD e = GetLastError();
+	CloseHandle(ov.hEvent);
+	SetLastError(e);
+	return ok;
+}
+
+void serve_client(HANDLE pipe, Session &session)
+{
+	std::string req;
+	char buf[16384];
+	for (;;) {
+		DWORD n = 0;
+		BOOL ok = pipe_io(pipe, false, buf, sizeof(buf), &n);
+		DWORD e = GetLastError();
+		req.append(buf, n);
+		if (req.size() > proto::MAX_MSG)
+			break;
+		if (ok) {
+			// a client can be impersonated once we have read from it
+			Caller c = identify(pipe);
+			std::string reply = handle(Msg::decode(req), c, session).encode();
+			if (reply.size() > proto::MAX_MSG)
+				reply = proto::error("reply too large").encode();
+			DWORD w;
+			pipe_io(pipe, true, reply.data(), (DWORD)reply.size(), &w);
+			FlushFileBuffers(pipe);
+			break;
+		}
+		if (e != ERROR_MORE_DATA)
+			break;
+	}
+	DisconnectNamedPipe(pipe);
+	CloseHandle(pipe);
+}
+
+} // namespace
+
+void serve(HANDLE quit, Session &session)
+{
+	Sd sd(SDDL_PIPE);
+	bool first = true;
+	OVERLAPPED ov = {};
+	ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	for (;;) {
+		HANDLE pipe = CreateNamedPipeW(
+			proto::PIPE_NAME,
+			PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
+				(first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
+			PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
+				PIPE_REJECT_REMOTE_CLIENTS,
+			PIPE_UNLIMITED_INSTANCES, (DWORD)proto::MAX_MSG, (DWORD)proto::MAX_MSG, 0,
+			&sd.sa);
+		if (pipe == INVALID_HANDLE_VALUE) {
+			fprintf(stderr, "uvpn-service: cannot create %ls: %s\n", proto::PIPE_NAME,
+				util::win_error(GetLastError()).c_str());
+			if (first)
+				return;
+			if (WaitForSingleObject(quit, 1000) == WAIT_OBJECT_0)
+				return;
+			continue;
+		}
+		first = false;
+
+		ResetEvent(ov.hEvent);
+		bool connected = ConnectNamedPipe(pipe, &ov) != 0;
+		if (!connected) {
+			DWORD e = GetLastError();
+			if (e == ERROR_PIPE_CONNECTED) {
+				connected = true;
+			} else if (e == ERROR_IO_PENDING) {
+				HANDLE w[2] = {ov.hEvent, quit};
+				if (WaitForMultipleObjects(2, w, FALSE, INFINITE) != WAIT_OBJECT_0) {
+					CancelIo(pipe);
+					CloseHandle(pipe);
+					break;
+				}
+				DWORD n;
+				connected = GetOverlappedResult(pipe, &ov, &n, FALSE) != 0;
+			}
+		}
+		if (!connected) {
+			CloseHandle(pipe);
+			continue;
+		}
+		std::thread(serve_client, pipe, std::ref(session)).detach();
+	}
+	CloseHandle(ov.hEvent);
+}

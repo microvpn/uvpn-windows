@@ -49,7 +49,9 @@ service_res = winmod.compile_resources('service/uvpn-service.rc',
   depend_files        : files('common/version.rc'))
 
 executable('uvpn-service',
-  'service/main.cpp', 'service/setup.cpp', 'service/netcfg.cpp',
+  'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
+  'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
+  'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.cpp',
   'service/helper.cpp', service_res,
   include_directories : common_inc,
   cpp_args            : win_args,

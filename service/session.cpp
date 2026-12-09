@@ -1,0 +1,514 @@
+// uvpn-service: the session (session.h).
+
+#include "session.h"
+
+#include <algorithm>
+#include <chrono>
+#include <thread>
+
+#include "helper.h"
+#include "profiles.h"
+#include "setup.h"
+#include "util.h"
+
+using proto::Msg;
+
+namespace {
+
+constexpr size_t LOG_LINES = 5000;
+constexpr size_t LOG_REPLY = 256 * 1024;
+constexpr DWORD LOG_WAIT_MAX_MS = 10000;
+constexpr size_t MAX_PEERS = 64; // shown in the status
+constexpr DWORD CHAN_SEND_MS = 2000;
+
+HANDLE dup(HANDLE h)
+{
+	HANDLE d = nullptr;
+	if (h)
+		DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &d, 0, FALSE,
+				DUPLICATE_SAME_ACCESS);
+	return d;
+}
+
+} // namespace
+
+const char *Session::name(State s)
+{
+	switch (s) {
+	case State::connecting:
+		return "connecting";
+	case State::connected:
+		return "connected";
+	case State::disconnecting:
+		return "disconnecting";
+	default:
+		return "disconnected";
+	}
+}
+
+void Session::init()
+{
+	std::lock_guard<std::mutex> l(mu_);
+	net_.wipe_stale(setup::adapter_guid());
+}
+
+Msg Session::status(const Caller &c)
+{
+	std::lock_guard<std::mutex> l(mu_);
+	Msg m = proto::ok();
+	m.set("state", name(state_)).set("active", active_);
+	if (may_locked(c) && auth_pending_locked()) {
+		m.set("auth", std::to_string(auth_seq_)).set("auth-name", auth_name_);
+		if (!auth_peer_.empty())
+			m.set("auth-peer", auth_peer_);
+		if (!auth_url_.empty())
+			m.set("auth-url", auth_url_);
+		else
+			m.set("auth-challenge", auth_challenge_)
+				.set("auth-echo", auth_echo_ ? "1" : "0");
+	}
+	for (auto &p : list_profiles())
+		m.set("profile", p);
+	uint64_t now = GetTickCount64();
+	for (auto &p : peers_) {
+		std::string v = p.name + " kind=" + p.kind + " state=" + p.state;
+		for (auto &kv : {std::make_pair("remote", &p.remote), std::make_pair("proto", &p.proto),
+				 std::make_pair("addr", &p.addr), std::make_pair("vpn4", &p.vpn4),
+				 std::make_pair("vpn6", &p.vpn6)})
+			if (!kv.second->empty())
+				v += std::string(" ") + kv.first + "=" + *kv.second;
+		if (p.state == "down" && p.retry_at)
+			v += " retry=" +
+			     std::to_string(p.retry_at > now ? (p.retry_at - now + 999) / 1000 : 0);
+		if (p.state == "up")
+			v += " rx=" + p.rx + " tx=" + p.tx;
+		m.set("peer", v);
+	}
+	return m;
+}
+
+Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)
+{
+	std::unique_lock<std::mutex> l(mu_);
+	uint64_t epoch = epoch_;
+	cv_.wait_for(l, std::chrono::milliseconds(std::min<DWORD>(wait_ms, LOG_WAIT_MAX_MS)), [&] {
+		return epoch_ != epoch || stopping_ || (!log_.empty() && log_.back().first >= since);
+	});
+	Msg m = proto::ok();
+	uint64_t next = since;
+	if (!may_locked(c))
+		since = next = next_seq_;
+	for (auto &e : log_) {
+		if (e.first < since)
+			continue;
+		if (m.body.size() + e.second.size() > LOG_REPLY)
+			break;
+		m.body += e.second;
+		m.body += '\n';
+		next = e.first + 1;
+	}
+	if (next < first_seq())
+		next = first_seq();
+	m.set("next", std::to_string(next)).set("epoch", std::to_string(epoch_));
+	return m;
+}
+
+Msg Session::connect(const std::string &profile, const Caller &c)
+{
+	if (c.sid.empty())
+		return proto::error("cannot tell who is asking");
+	std::lock_guard<std::mutex> l(mu_);
+	if (state_ != State::disconnected)
+		return proto::error("already connected to '" + active_ + "': disconnect first");
+	if (!valid_name(profile) ||
+	    GetFileAttributesW(profile_path(profile).c_str()) == INVALID_FILE_ATTRIBUTES)
+		return proto::error("no profile '" + profile + "'");
+	std::wstring guid = setup::adapter_guid();
+	if (guid.empty())
+		return proto::error("the uvpn adapter is missing: reinstall uvpn");
+
+	Uvpn u;
+	std::string err = launch(profile, &u);
+	if (!err.empty())
+		return proto::error(err);
+	// The adapter is ours now: clear it (another VPN client may have
+	// used it) before uvpn configures it
+	net_.begin(guid);
+	u.resume();
+
+	log_.clear();
+	epoch_++;
+	cv_.notify_all();
+	state_ = State::connecting;
+	active_ = profile;
+	owner_ = c.sid;
+	HANDLE out = u.out; // the reader's to close
+	u.out = nullptr;
+	uvpn_ = u;
+	connected_.clear();
+	peers_.clear();
+	peers_full_ = false;
+	file_.close();
+	file_.open(log_path(), std::ios::out | std::ios::trunc | std::ios::binary);
+	append_locked("uvpn-service: connecting " + profile);
+
+	std::thread(&Session::reader, this, out, epoch_).detach();
+	std::thread(&Session::channel, this, uvpn_.chan, epoch_).detach();
+	std::thread(&Session::watcher, this, uvpn_.proc, epoch_).detach();
+	return proto::ok();
+}
+
+Msg Session::disconnect(const Caller &c)
+{
+	HANDLE proc = nullptr;
+	{
+		std::lock_guard<std::mutex> l(mu_);
+		if (state_ == State::disconnected || !uvpn_.proc)
+			return proto::ok();
+		if (!may_locked(c))
+			return proto::error(NOT_OWNER);
+		if (state_ != State::disconnecting) {
+			state_ = State::disconnecting;
+			append_locked("uvpn-service: disconnecting");
+			send_locked("ev=shutdown\nreason=user\n");
+			proc = dup(uvpn_.proc);
+		}
+	}
+	if (proc)
+		std::thread([proc] {
+			if (WaitForSingleObject(proc, STOP_WAIT_MS) == WAIT_TIMEOUT)
+				TerminateProcess(proc, 1);
+			CloseHandle(proc);
+		}).detach();
+	return proto::ok();
+}
+
+Msg Session::cr_response(const std::string &text, const Caller &c)
+{
+	std::lock_guard<std::mutex> l(mu_);
+	if (!may_locked(c))
+		return proto::error(NOT_OWNER);
+	if (!uvpn_.chan || auth_challenge_.empty() || !auth_pending_locked())
+		return proto::error("no challenge to answer");
+	if (text.size() > 511 || text.find_first_of("\r\n", 0) != std::string::npos ||
+	    text.find('\0') != std::string::npos)
+		return proto::error("the answer must be one line of at most 511 bytes");
+	send_locked("ev=cr-response\ntext=" + text + "\n");
+	auth_challenge_.clear();
+	append_locked("uvpn-service: answered the challenge for " + auth_name_);
+	return proto::ok();
+}
+
+bool Session::is_active(const std::string &profile)
+{
+	std::lock_guard<std::mutex> l(mu_);
+	return state_ != State::disconnected && !_stricmp(active_.c_str(), profile.c_str());
+}
+
+void Session::stop_waiting()
+{
+	std::lock_guard<std::mutex> l(mu_);
+	stopping_ = true;
+	cv_.notify_all();
+}
+
+void Session::shutdown()
+{
+	disconnect(Caller::service());
+	for (int i = 0; i < (int)(STOP_WAIT_MS / 100) + 20; i++) {
+		{
+			std::lock_guard<std::mutex> l(mu_);
+			if (state_ == State::disconnected)
+				return;
+		}
+		Sleep(100);
+	}
+}
+
+bool Session::may_locked(const Caller &c) const
+{
+	return c.manager || (!c.sid.empty() && c.sid == owner_);
+}
+
+void Session::append_locked(const std::string &line)
+{
+	// uvpn stamps its own lines; stamp ours the same way
+	std::string stamped = line;
+	if (line.rfind("uvpn-service:", 0) == 0) {
+		SYSTEMTIME t;
+		GetLocalTime(&t);
+		char ts[32];
+		snprintf(ts, sizeof(ts), "%04u-%02u-%02u %02u:%02u:%02u.%03u ", t.wYear, t.wMonth,
+			 t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+		stamped = ts + line;
+	}
+	log_.emplace_back(next_seq_++, stamped);
+	while (log_.size() > LOG_LINES)
+		log_.pop_front();
+	if (file_.is_open()) {
+		file_ << stamped << "\n";
+		file_.flush();
+	}
+	cv_.notify_all();
+}
+
+// Is a sign-in uvpn passed on still waiting (not answered, not timed out,
+// its server neither up nor gone)?
+bool Session::auth_pending_locked()
+{
+	if (auth_url_.empty() && auth_challenge_.empty())
+		return false;
+	if (GetTickCount64() < auth_until_)
+		return true;
+	auth_clear_locked();
+	return false;
+}
+
+void Session::auth_clear_locked()
+{
+	auth_url_.clear();
+	auth_challenge_.clear();
+}
+
+// uvpn's notices
+void Session::notice_locked(const Msg &m)
+{
+	std::string op = m.get("op"), name = m.get("name");
+	if (op == "notice-connected") {
+		if (name == auth_name_)
+			auth_clear_locked();
+		connected_.insert(name);
+		update_state_locked();
+		append_locked("uvpn-service: connected to " + name);
+	} else if (op == "notice-disconnected") {
+		if (name == auth_name_)
+			auth_clear_locked();
+		connected_.erase(name);
+		update_state_locked();
+		append_locked("uvpn-service: disconnected from " + name);
+	} else if (op == "notice-peer") {
+		peer_locked(m);
+	} else if (op == "notice-stats") {
+		Peer *p = find_peer_locked(m.get("peer"));
+		if (p && !m.get("peer").empty()) {
+			p->rx = m.get("rx-bytes").empty() ? "0" : m.get("rx-bytes");
+			p->tx = m.get("tx-bytes").empty() ? "0" : m.get("tx-bytes");
+		}
+	} else if (op == "notice-auth-pending") {
+		// for the GUI, which shows each new one (auth_seq_) once
+		auth_name_ = name;
+		auth_peer_ = m.get("peer");
+		auth_url_ = m.get("url");
+		auth_challenge_ = auth_url_.empty() ? m.get("challenge") : "";
+		auth_echo_ = m.get("echo") == "1";
+		unsigned long secs = strtoul(m.get("timeout").c_str(), nullptr, 10);
+		auth_until_ = GetTickCount64() + (secs ? secs : 300) * 1000ULL;
+		auth_seq_++;
+		append_locked("uvpn-service: " + name + " needs authentication" +
+			      (auth_url_.empty() ? std::string(": a challenge") : ": " + auth_url_));
+	}
+}
+
+Session::Peer *Session::find_peer_locked(const std::string &name)
+{
+	for (auto &p : peers_)
+		if (p.name == name)
+			return &p;
+	return nullptr;
+}
+
+void Session::peer_locked(const Msg &m)
+{
+	std::string name = m.get("peer"), state = m.get("state");
+	Peer *p = find_peer_locked(name);
+	if (state == "removed") {
+		if (p) {
+			peers_.erase(peers_.begin() + (p - peers_.data()));
+			append_locked("uvpn-service: peer " + name + " removed");
+		}
+		update_state_locked();
+		return;
+	}
+	if (!p) {
+		// uvpn says how many there are; it does not get to grow the
+		// status without bound
+		if (peers_.size() >= MAX_PEERS) {
+			if (!peers_full_)
+				append_locked("uvpn-service: more than " + std::to_string(MAX_PEERS) +
+					      " peers, not showing the rest");
+			peers_full_ = true;
+			return;
+		}
+		peers_.push_back(Peer{name});
+		p = &peers_.back();
+	}
+	bool changed = p->state != state || p->remote != m.get("remote");
+	p->kind = m.get("kind");
+	p->state = state;
+	p->remote = m.get("remote");
+	p->proto = m.get("proto");
+	p->addr = m.get("addr");
+	p->vpn4 = m.get("vpn4");
+	p->vpn6 = m.get("vpn6");
+	unsigned long retry = strtoul(m.get("retry").c_str(), nullptr, 10);
+	p->retry_at =
+		state == "down" && !m.get("retry").empty() ? GetTickCount64() + retry * 1000ULL : 0;
+	if (state != "up")
+		p->rx = p->tx = "0";
+	if (changed) {
+		std::string line = "uvpn-service: peer " + name + ": " + state;
+		if (!p->remote.empty())
+			line += " (" + p->remote + (p->proto.empty() ? "" : "/" + p->proto) + ")";
+		if (state == "down" && !m.get("retry").empty())
+			line += ", retrying in " + m.get("retry") + " s";
+		append_locked(line);
+	}
+	update_state_locked();
+}
+
+// connecting <-> connected.  Once uvpn reports its peers, the profile is
+// connected while its top-level peer is up, or for a mesh-only profile
+// while any peer is; until then, while any server is.
+void Session::update_state_locked()
+{
+	if (state_ != State::connecting && state_ != State::connected)
+		return;
+	bool up;
+	if (peers_.empty()) {
+		up = !connected_.empty();
+	} else if (Peer *top = find_peer_locked("profile")) {
+		up = top->state == "up";
+	} else {
+		up = false;
+		for (auto &p : peers_)
+			up |= p.state == "up";
+	}
+	state_ = up ? State::connected : State::connecting;
+}
+
+// Send a message to uvpn over the channel.  Called with mu_ held, so
+// replies and the shutdown event never interleave.  A uvpn that does not
+// take it in time (and so would hold up the service) is killed.
+void Session::send_locked(const std::string &msg)
+{
+	DWORD n;
+	if (uvpn_.chan && !chan_io(uvpn_.chan, true, (void *)msg.data(), (DWORD)msg.size(), &n,
+				   CHAN_SEND_MS)) {
+		DWORD e = GetLastError();
+		if (e != ERROR_NO_DATA && e != ERROR_BROKEN_PIPE) {
+			append_locked("uvpn-service: uvpn does not read its channel (" +
+				      util::win_error(e) + "): stopping it");
+			TerminateJobObject(uvpn_.job, 1);
+		}
+	}
+}
+
+// The session is over: uvpn has exited.  Undo everything done for it.
+void Session::end_locked()
+{
+	TerminateJobObject(uvpn_.job, 1); // nothing of it is left
+	CloseHandle(uvpn_.job);
+	CloseHandle(uvpn_.proc);
+	if (uvpn_.chan)
+		CancelIoEx(uvpn_.chan, nullptr); // the channel thread closes it
+	uvpn_ = Uvpn{};
+	net_.end();
+	connected_.clear();
+	peers_.clear();
+	auth_clear_locked();
+	state_ = State::disconnected;
+	active_.clear();
+}
+
+// Serve uvpn's requests until the channel closes
+void Session::channel(HANDLE chan, uint64_t epoch)
+{
+	Helper helper(net_, [this](const Msg &m) { notice_locked(m); });
+	std::vector<char> buf(CHAN_MAX);
+	for (;;) {
+		DWORD n = 0;
+		if (!chan_io(chan, false, buf.data(), (DWORD)buf.size(), &n)) {
+			DWORD e = GetLastError();
+			std::lock_guard<std::mutex> l(mu_);
+			if (epoch_ == epoch && e == ERROR_MORE_DATA)
+				append_locked("uvpn-service: message from uvpn too large");
+			break;
+		}
+		std::lock_guard<std::mutex> l(mu_);
+		if (epoch_ != epoch)
+			break;
+		Msg req = Msg::decode(std::string(buf.data(), n));
+		Msg reply = helper.handle(req);
+		if (reply.get("status") != "ok")
+			append_locked("uvpn-service: refused " + req.get("op") + ": " +
+				      reply.get("message"));
+		send_locked(reply.encode());
+	}
+
+	// Without its channel uvpn is of no use: make sure it exits, which
+	// ends the session (watcher())
+	HANDLE proc = nullptr;
+	{
+		std::lock_guard<std::mutex> l(mu_);
+		if (uvpn_.chan == chan)
+			uvpn_.chan = nullptr; // no more sends; the handle is ours to close
+		if (epoch_ == epoch)
+			proc = dup(uvpn_.proc);
+	}
+	CloseHandle(chan);
+	if (proc) {
+		if (WaitForSingleObject(proc, 3000) == WAIT_TIMEOUT)
+			TerminateProcess(proc, 1);
+		CloseHandle(proc);
+	}
+}
+
+// Take uvpn's output into the log until it closes
+void Session::reader(HANDLE rd, uint64_t epoch)
+{
+	std::string pending;
+	char buf[4096];
+	DWORD n;
+	while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) {
+		pending.append(buf, n);
+		size_t nl;
+		std::lock_guard<std::mutex> l(mu_);
+		while ((nl = pending.find('\n')) != std::string::npos) {
+			std::string line = pending.substr(0, nl);
+			pending.erase(0, nl + 1);
+			if (!line.empty() && line.back() == '\r')
+				line.pop_back();
+			if (epoch_ != epoch)
+				continue;
+			append_locked(line); // for people only: no events in it
+		}
+	}
+	CloseHandle(rd);
+
+	std::lock_guard<std::mutex> l(mu_);
+	if (epoch_ != epoch)
+		return;
+	if (!pending.empty())
+		append_locked(pending);
+	out_done_ = epoch;
+	cv_.notify_all();
+}
+
+// The session lasts as long as uvpn's process, not its output (which uvpn
+// may close and run on), nor its channel.  uvpn_ stays as it is until
+// then: nothing replaces it before state_ is disconnected, which only
+// end_locked() sets.
+void Session::watcher(HANDLE proc, uint64_t epoch)
+{
+	WaitForSingleObject(proc, INFINITE);
+
+	std::unique_lock<std::mutex> l(mu_);
+	// let the reader take uvpn's last lines first
+	cv_.wait_for(l, std::chrono::seconds(2), [&] { return out_done_ == epoch; });
+	if (epoch_ != epoch)
+		return;
+	DWORD code = 0;
+	GetExitCodeProcess(uvpn_.proc, &code);
+	append_locked("uvpn-service: uvpn exited with code " + std::to_string(code));
+	end_locked();
+}

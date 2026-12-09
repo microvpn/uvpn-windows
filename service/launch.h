@@ -1,0 +1,39 @@
+// uvpn-service: starting uvpn without privileges.
+//
+// uvpn runs with a restricted token (no privileges, SYSTEM and
+// Administrators for deny only, low integrity) on a desktop of its own, in
+// a job of its own.  It inherits only its channel to the service, the
+// profile and the adapter's device, open; it asks the service, over the
+// channel, for what needs privileges (helper.cpp, and docs/PRIVSEP.md in
+// uvpn).  For testing the service alone, HKLM\SOFTWARE\uvpn HelperTest=1
+// starts "uvpn-service --fake-uvpn" in uvpn's place.
+
+#pragma once
+
+#include <windows.h>
+
+#include <string>
+
+constexpr DWORD CHAN_MAX = 64 * 1024; // a message on uvpn's channel
+
+// A uvpn, started for one session
+struct Uvpn {
+	HANDLE proc = nullptr;   // the process
+	HANDLE thread = nullptr; // its first thread, until resume()
+	HANDLE job = nullptr;    // its job: it alone, killed when the job is
+	HANDLE chan = nullptr;   // our end of its channel
+	HANDLE out = nullptr;    // its stdout and stderr, to read
+
+	// Let it run
+	void resume();
+	// Kill it, close everything
+	void close();
+};
+
+// Start uvpn on the profile @name, suspended.  An error, or "": the adapter
+// is then ours (uvpn has its device open).
+std::string launch(const std::string &name, Uvpn *u);
+
+// An overlapped read or write on the channel, waiting at most @ms for it
+// (then failing with ERROR_TIMEOUT).
+BOOL chan_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n, DWORD ms = INFINITE);

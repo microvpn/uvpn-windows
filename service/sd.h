@@ -1,0 +1,21 @@
+// uvpn-service: a security descriptor from SDDL, for CreateFile and
+// friends.
+
+#pragma once
+
+#include <windows.h>
+#include <sddl.h>
+
+struct Sd {
+	PSECURITY_DESCRIPTOR sd = nullptr;
+	SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, FALSE};
+	explicit Sd(const wchar_t *sddl)
+	{
+		if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd,
+									 nullptr))
+			sa.lpSecurityDescriptor = sd;
+	}
+	~Sd() { LocalFree(sd); }
+	Sd(const Sd &) = delete;
+	Sd &operator=(const Sd &) = delete;
+};
