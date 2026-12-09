@@ -1,8 +1,8 @@
 [submodule "subprojects/libdco"]
 	path = subprojects/libdco
-	url = https://github.com/lestisoftware/libdco.git
+	url = https://github.com/lstipakov/libdco.git
 	branch = windows-backend
 [submodule "subprojects/uvpn"]
 	path = subprojects/uvpn
-	url = https://github.com/lestisoftware/uvpn.git
-	branch = peer-servers
+	url = https://github.com/lstipakov/uvpn.git
+	branch = windows

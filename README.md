@@ -3,12 +3,17 @@
 > [!WARNING]
 > Under active development and **not yet ready for production use**.
 
-[uvpn](https://github.com/clavenza/uvpn) packaged for Windows: a service that
+[uvpn](https://github.com/microvpn/uvpn) packaged for Windows: a service that
 runs uvpn, a small tray GUI, and an installer that also installs the
 [ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver.
 
-uvpn and [libdco](https://github.com/clavenza/libdco) stay portable and
-Linux-first; everything Windows-only above them lives here.
+uvpn and [libdco](https://github.com/microvpn/libdco) stay portable and
+Linux-first; everything Windows-only above them lives here.  Their Windows
+support is not upstream yet: the submodules follow its branches in forks
+of them, [lstipakov/uvpn](https://github.com/lstipakov/uvpn/tree/windows)
+(`windows`) and
+[lstipakov/libdco](https://github.com/lstipakov/libdco/tree/windows-backend)
+(`windows-backend`), until it is.
 
 ## Layout
 
@@ -105,7 +110,7 @@ later from vcpkg (`openssl:x64-windows-static`) and its pkg-config
 (`pkgconf:x64-windows`), and Inno Setup 6 for the installer:
 
 ```bat
-git clone --recurse-submodules https://github.com/lestisoftware/uvpn-windows.git
+git clone --recurse-submodules https://github.com/microvpn/uvpn-windows.git
 cd uvpn-windows
 set PKG_CONFIG=%VCPKG_ROOT%\installed\x64-windows\tools\pkgconf\pkgconf.exe
 meson setup build --vsenv --pkg-config-path %VCPKG_ROOT%\installed\x64-windows-static\lib\pkgconfig
