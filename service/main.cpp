@@ -563,23 +563,27 @@ public:
 		// inherit only these
 		std::vector<HANDLE> inherit = {nul, wr};
 		inherit.insert(inherit.end(), st.inherit.begin(), st.inherit.end());
+		// without the list, uvpn would inherit every inheritable handle
+		// we have: no list, no uvpn
 		SIZE_T attr_size = 0;
 		InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
 		std::vector<BYTE> attr(attr_size);
 		si.lpAttributeList = (LPPROC_THREAD_ATTRIBUTE_LIST)attr.data();
-		InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size);
-		UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-					  inherit.data(), inherit.size() * sizeof(HANDLE), nullptr,
-					  nullptr);
+		BOOL ok = InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &attr_size);
+		bool have_list = ok;
+		ok = ok && UpdateProcThreadAttribute(si.lpAttributeList, 0,
+						     PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit.data(),
+						     inherit.size() * sizeof(HANDLE), nullptr, nullptr);
 
 		PROCESS_INFORMATION pi;
 		std::wstring cmdline = st.cmd; // CreateProcessW may write to it
 		DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
-		BOOL ok = CreateProcessAsUserW(st.token, nullptr, cmdline.data(), nullptr, nullptr,
-					       TRUE, flags, nullptr, util::exe_dir().c_str(),
-					       &si.StartupInfo, &pi);
+		ok = ok && CreateProcessAsUserW(st.token, nullptr, cmdline.data(), nullptr, nullptr,
+						TRUE, flags, nullptr, util::exe_dir().c_str(),
+						&si.StartupInfo, &pi);
 		DWORD e = GetLastError();
-		DeleteProcThreadAttributeList(si.lpAttributeList);
+		if (have_list)
+			DeleteProcThreadAttributeList(si.lpAttributeList);
 		CloseHandle(wr);
 		CloseHandle(nul);
 		st.close_inherited(); // uvpn has its own copies now
@@ -589,8 +593,32 @@ public:
 			net_.end();
 			return proto::error("cannot start uvpn.exe: " + util::win_error(e));
 		}
-		// uvpn dies with the service, even if the service crashes
-		AssignProcessToJobObject(job_, pi.hProcess);
+
+		// A job of its own for this uvpn: one process (it may start no
+		// other, which would outlive the session holding the adapter),
+		// killed when the session ends, or with the service if that
+		// crashes (closing the last handle kills the job).
+		HANDLE job = CreateJobObjectW(nullptr, nullptr);
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
+		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE |
+						      JOB_OBJECT_LIMIT_ACTIVE_PROCESS |
+						      JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+		li.BasicLimitInformation.ActiveProcessLimit = 1;
+		if (!job ||
+		    !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li,
+					     sizeof(li)) ||
+		    !AssignProcessToJobObject(job, pi.hProcess)) {
+			e = GetLastError();
+			TerminateProcess(pi.hProcess, 1);
+			CloseHandle(pi.hThread);
+			CloseHandle(pi.hProcess);
+			if (job)
+				CloseHandle(job);
+			CloseHandle(rd);
+			st.close();
+			net_.end();
+			return proto::error("cannot confine uvpn.exe: " + util::win_error(e));
+		}
 		ResumeThread(pi.hThread);
 		CloseHandle(pi.hThread);
 
@@ -601,6 +629,7 @@ public:
 		active_ = name;
 		owner_ = c.sid;
 		proc_ = pi.hProcess;
+		job_ = job;
 		chan_ = st.chan;
 		connected_.clear();
 		peers_.clear();
@@ -611,6 +640,7 @@ public:
 
 		std::thread(&Conn::reader, this, rd, epoch_).detach();
 		std::thread(&Conn::channel, this, chan_, epoch_).detach();
+		std::thread(&Conn::watcher, this, proc_, epoch_).detach();
 		return proto::ok();
 	}
 
@@ -696,14 +726,6 @@ public:
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		return state_ != "disconnected" && !_stricmp(active_.c_str(), name.c_str());
-	}
-
-	Conn()
-	{
-		job_ = CreateJobObjectW(nullptr, nullptr);
-		JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
-		li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-		SetInformationJobObject(job_, JobObjectExtendedLimitInformation, &li, sizeof(li));
 	}
 
 private:
@@ -1042,24 +1064,34 @@ private:
 		}
 		CloseHandle(rd);
 
-		// the pipe closes as uvpn exits; give it a moment to be gone.
-		// proc_ stays ours: nothing replaces it before state_ is
-		// "disconnected", which only we set.
-		HANDLE proc;
-		{
-			std::lock_guard<std::mutex> l(mu_);
-			proc = proc_;
-		}
-		WaitForSingleObject(proc, STOP_WAIT_MS);
-
 		std::lock_guard<std::mutex> l(mu_);
 		if (epoch_ != epoch)
 			return;
 		if (!pending.empty())
 			append_locked(pending);
+		out_done_ = epoch;
+		cv_.notify_all();
+	}
+
+	// The session lasts as long as uvpn's process, not its output (which
+	// uvpn may close and run on).  When the process is gone, undo what
+	// was done for it.  proc_ stays ours until then: nothing replaces it
+	// before state_ is "disconnected", which only we set.
+	void watcher(HANDLE proc, uint64_t epoch)
+	{
+		WaitForSingleObject(proc, INFINITE);
+
+		std::unique_lock<std::mutex> l(mu_);
+		// let the reader take uvpn's last lines first
+		cv_.wait_for(l, std::chrono::seconds(2), [&] { return out_done_ == epoch; });
+		if (epoch_ != epoch)
+			return;
 		DWORD code = 0;
 		GetExitCodeProcess(proc_, &code);
 		append_locked("uvpn-service: uvpn exited with code " + std::to_string(code));
+		TerminateJobObject(job_, 1); // nothing of it is left
+		CloseHandle(job_);
+		job_ = nullptr;
 		net_.end();
 		CloseHandle(proc_);
 		if (chan_)
@@ -1077,7 +1109,9 @@ private:
 	std::string state_ = "disconnected"; // connecting, connected, disconnecting
 	std::string active_;
 	std::string owner_; // the SID of the user who connected the last session
-	HANDLE proc_ = nullptr, job_ = nullptr;
+	HANDLE proc_ = nullptr; // uvpn, while a session lasts
+	HANDLE job_ = nullptr;  // the session's job, uvpn in it
+	uint64_t out_done_ = 0; // the epoch whose output the reader has taken in full
 	HANDLE chan_ = nullptr; // our end of uvpn's channel
 	std::set<std::string> connected_; // servers uvpn reports up
 	std::vector<Peer> peers_;         // every peer of the profile
@@ -1390,8 +1424,9 @@ int ctl(int argc, wchar_t **argv)
 // --fake-uvpn --helper H --config-handle H --dco-handle H: stand in for uvpn
 // for testing the service without it (HelperTest=1).  It
 // reports what its token allows, then sends the requests in the "profile"
-// (separated by lines "---"; a block "sleep MS" waits), prints the replies,
-// and waits for ev=shutdown.
+// (separated by lines "---"; a block "sleep MS" waits, "spawn" tries to
+// start a process, "close-output" closes its output and runs on), prints the
+// replies, and waits for ev=shutdown.
 int fake_uvpn(int argc, wchar_t **argv)
 {
 	HANDLE chan = nullptr, cfg = nullptr, dco = nullptr;
@@ -1404,7 +1439,10 @@ int fake_uvpn(int argc, wchar_t **argv)
 		else if (!wcscmp(argv[i], L"--dco-handle"))
 			dco = h;
 	}
+	static bool quiet = false; // after close-output: nowhere to write
 	auto say = [](const std::string &s) {
+		if (quiet)
+			return;
 		printf("fake-uvpn: %s\n", s.c_str());
 		fflush(stdout);
 	};
@@ -1471,6 +1509,29 @@ int fake_uvpn(int argc, wchar_t **argv)
 			continue;
 		if (r.rfind("sleep ", 0) == 0) {
 			Sleep(atoi(r.c_str() + 6));
+			continue;
+		}
+		if (r == "spawn\n") {
+			STARTUPINFOW si = {sizeof(si)};
+			PROCESS_INFORMATION pi;
+			wchar_t cmd[] = L"cmd.exe /c ping -n 600 127.0.0.1";
+			if (CreateProcessW(nullptr, cmd, nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+					   nullptr, nullptr, &si, &pi)) {
+				say("spawn: started pid " + std::to_string(pi.dwProcessId));
+				CloseHandle(pi.hThread);
+				CloseHandle(pi.hProcess);
+			} else {
+				say("spawn: " + util::win_error(GetLastError()));
+			}
+			continue;
+		}
+		if (r == "close-output\n") {
+			say("closing output");
+			quiet = true;
+			fclose(stdout);
+			fclose(stderr);
+			CloseHandle(GetStdHandle(STD_OUTPUT_HANDLE));
+			CloseHandle(GetStdHandle(STD_ERROR_HANDLE));
 			continue;
 		}
 		std::string one = r;
