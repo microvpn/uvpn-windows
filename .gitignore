@@ -3,3 +3,4 @@ build*/
 .vs/
 installer/output/
 subprojects/.wraplock
+__pycache__/

@@ -4,6 +4,7 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call: # e2e.yml tests what this builds
 
 permissions:
   contents: read
@@ -107,7 +108,8 @@ jobs:
   # installer signed) before it is published.
   release:
     needs: windows
-    if: github.ref_type == 'tag'
+    # not when e2e.yml calls this for a tag
+    if: github.ref_type == 'tag' && github.workflow == 'build'
     runs-on: ubuntu-latest
     permissions:
       contents: write

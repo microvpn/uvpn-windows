@@ -1,0 +1,69 @@
+# End to end: the installer this commit builds, on a hosted Windows runner,
+# against three OpenVPN 2.7 servers started for the run on AWS from a
+# prebuilt image (test/e2e; image.sh builds the image).
+# Never for pull requests: the AWS role trusts only the e2e environment,
+# which only main may use.
+name: e2e
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: write # what build.yml's release job asks for; it does not run here
+
+  e2e:
+    needs: build
+    runs-on: windows-2025
+    environment: e2e
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: eu-west-1
+      E2E_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: uvpn-setup
+          path: dist
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_E2E_ROLE }}
+          aws-region: eu-west-1
+
+      # first, so they boot while uvpn installs
+      - name: Start the servers
+        shell: bash
+        run: |
+          test/e2e/down.sh --sweep
+          test/e2e/up.sh "$RUNNER_TEMP/e2e"
+
+      - name: Install uvpn
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\*.exe | Select-Object -First 1
+          $p = Start-Process $setup -Wait -PassThru `
+            -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$env:RUNNER_TEMP\setup.log"
+          if ($p.ExitCode) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 30; exit $p.ExitCode }
+          & 'C:\Program Files\uvpn\uvpn-service.exe' --ctl status
+
+      - name: Test
+        shell: pwsh
+        run: test/e2e/run.ps1 -Dir "$env:RUNNER_TEMP\e2e"
+
+      - name: Remove the servers
+        if: always()
+        shell: bash
+        run: test/e2e/down.sh

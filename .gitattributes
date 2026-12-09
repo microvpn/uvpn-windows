@@ -1,3 +1,7 @@
 # signed driver package: the catalog covers these bytes, keep them as they are
 driver/ovpn-dco/** -text -diff
 *.ico binary
+
+# run on Linux (and in Git Bash): LF whatever the checkout
+test/e2e/*.sh text eol=lf
+test/e2e/*.py text eol=lf
