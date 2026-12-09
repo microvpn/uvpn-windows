@@ -300,6 +300,23 @@ Test 'uvpn killed' {
 	if ($after -ne $home_ip) { throw "afterwards the internet sees $after, not $home_ip" }
 }
 
+# Cancel: before uvpn is running, and once it is connecting.  Nothing is up,
+# so the service ends uvpn at once, not after its 15 s wait for a goodbye.
+Test 'Cancel while connecting' {
+	Ctl connect e2e | Out-Null
+	Ctl disconnect | Out-Null
+	Wait-Until { (State) -match 'disconnected' } 5 'cancelled at once'
+	Assert-Clean 'after a cancel at once'
+	Ctl connect e2e | Out-Null
+	Wait-Until { (Ctl status) -match 'peer: .*state=connecting' } 30 'a server connecting'
+	$early = -not (All-Up 1) # else a server beat us to it: a plain disconnect
+	Ctl disconnect | Out-Null
+	Wait-Until { (State) -match 'disconnected' } $(if ($early) { 5 } else { 20 }) 'cancelled while connecting'
+	Assert-Clean 'after a cancel while connecting'
+	if ($early -and (Ctl log) -notmatch 'uvpn-service: cancelling') { throw 'the log does not say it cancelled' }
+	if (-not $early) { 'a server was up first: disconnected instead' }
+}
+
 Test 'A standard user connects, but cannot add profiles' {
 	$user = 'uvpne2e'
 	$pw = [Convert]::ToBase64String((1..18 | ForEach-Object { [byte](Get-Random -Max 256) })) + 'aA1!'

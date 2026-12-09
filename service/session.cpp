@@ -206,7 +206,14 @@ Msg Session::disconnect(const Caller &c)
 			return proto::ok();
 		if (!may_locked(c))
 			return proto::error(NOT_OWNER);
-		if (state_ != State::disconnecting) {
+		if (state_ == State::connecting && connected_.empty()) {
+			// a cancel: no server is up to say goodbye to, and uvpn
+			// may not even be listening yet.  The watcher sees it end
+			// and undoes the network, as for any exit.
+			state_ = State::disconnecting;
+			append_locked("uvpn-service: cancelling");
+			TerminateJobObject(uvpn_.job, 1);
+		} else if (state_ != State::disconnecting) {
 			state_ = State::disconnecting;
 			append_locked("uvpn-service: disconnecting");
 			send_locked("ev=shutdown\nreason=user\n");
