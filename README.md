@@ -77,9 +77,14 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   (`helper`, `config-handle`, `dco-handle`) are refused; `dev tun` is
   accepted, as uvpn runs on the service's adapter anyway, `dev tap` is not.
 
-**GUI** (`uvpn-gui`). A tray icon and one window, no privileges: add and
-remove profiles, connect, disconnect, show the state and the log. Closing the
-window keeps the tray icon; `--tray` starts in the tray (autostart).
+**GUI** (`uvpn-gui`). A tray icon and one window, no privileges. The window
+shows the connection and the one thing to do about it (Connect, Cancel,
+Disconnect); while connected, the traffic (rates, totals, the last minute as
+a graph) and each peer with its addresses and DNS; while disconnected, the
+profiles, to pick, add and remove. The log is behind "Show log". Closing the
+window (or Esc) keeps the tray icon; `--tray` starts in the tray (autostart).
+Screen readers see it through UI Automation, and the keyboard reaches all of
+it (Tab, Enter, the arrow keys on profiles).
 
 **Pipe protocol** (`common/proto.h`). One message-mode named pipe,
 `\.\pipe\uvpn`, its ACL granting interactive users and administrators. A
@@ -126,11 +131,12 @@ started for the run on AWS.
 | IPv6 transport | connecting to the server over IPv6, full tunnel on top | 0.1.2 |
 | Two servers at once, split DNS | one profile with two `<peer>` servers, each pushing its own DNS server for its own domain: `resource.serverA.vpn` and `resource.serverB.vpn` resolve and load, each through its server | 0.1.3 |
 | Split DNS through two servers, everything else through a third | one profile, three `<peer>` servers: A and B push their own DNS, C pushes `redirect-gateway`; the internet sees C, A's and B's names still resolve and load through A and B, and every server stays outside the tunnel, whether it connected before or after C's redirect | 0.1.3 |
-| No DNS outside a full tunnel | the same three servers, C also pushing DNS for all names: a DNS query an application sends from its own socket to the runner's DNS server gets no answer, over UDP or TCP, while names still resolve through the tunnel | after 0.1.3 |
-| Split DNS leaves outside DNS alone | A and B alone: the runner's DNS server still answers queries sent outside the tunnel | after 0.1.3 |
+| No DNS outside a full tunnel | the same three servers, C also pushing DNS for all names: a DNS query an application sends from its own socket to the runner's DNS server gets no answer, over UDP or TCP, while names still resolve through the tunnel | 0.1.4 |
+| Split DNS leaves outside DNS alone | A and B alone: the runner's DNS server still answers queries sent outside the tunnel | 0.1.4 |
 | A pushed route that covers the server | the server stays reachable outside the tunnel | 0.1.1 |
 | Who may do what | a standard user connects, but cannot add or remove profiles | 0.1.3 |
-| uvpn ends | disconnect, or uvpn killed: addresses, routes, DNS rules and the DNS block are gone at once | after 0.1.3 |
+| uvpn ends | disconnect, or uvpn killed: addresses, routes, DNS rules and the DNS block are gone at once | 0.1.4 |
+| Cancel | disconnecting while still connecting, at once and while a server is connecting: over within 5 s, nothing left behind | 0.1.4 |
 | A misbehaving uvpn | it cannot start other processes; closing its output does not end the session early | 0.1.2 |
 | The service crashes | Windows restarts it every time, and it removes what the crashed run left | 0.1.2 |
 | The data folder made by someone else | a folder or junction at `%ProgramData%\uvpn` created by a user beforehand is moved aside, never used | 0.1.2 |
