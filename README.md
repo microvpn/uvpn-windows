@@ -147,4 +147,10 @@ does the same, with vcpkg pinned to `.github/vcpkg-commit`.
 
 ## License
 
-To be decided.
+uvpn-windows is licensed under the [Mozilla Public License 2.0](COPYING)
+(`MPL-2.0`), as uvpn and libdco are; every source file carries an
+`SPDX-License-Identifier: MPL-2.0` header.
+
+The installer also carries the
+[ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) driver, under its own
+license (MIT), and the executables link OpenSSL statically (Apache-2.0).

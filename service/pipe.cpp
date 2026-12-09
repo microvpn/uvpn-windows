@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the GUI's pipe (pipe.h).
 
 #include <windows.h>

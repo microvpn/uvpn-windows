@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #define FILE_DESC "uvpn service"
 #define ORIG_NAME "uvpn-service.exe"
 #include "version.rc"

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-gui: a tray icon and one window to add and remove profiles, connect,
 // disconnect and read the log.  Everything goes through uvpn-service (see
 // common/proto.h); the GUI needs no privileges.

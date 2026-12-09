@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: who is asking, on the GUI's pipe.
 //
 // Any interactive user may connect a profile.  Adding and removing

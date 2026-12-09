@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: starting uvpn without privileges.
 //
 // uvpn runs with a restricted token (no privileges, SYSTEM and

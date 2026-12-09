@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: install and uninstall.
 //
 // --install puts the ovpn-dco driver package in the driver store, creates

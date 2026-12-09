@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // Unit tests for uvpn-service: what it takes from uvpn (Helper, which
 // assumes uvpn is compromised), from users (profiles and their names), and
 // the message format both use.  Run by "meson test".

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the helper end of uvpn's channel (docs/PRIVSEP.md in uvpn).
 //
 // uvpn runs without privileges and asks over the channel for what needs

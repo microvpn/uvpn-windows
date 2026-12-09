@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: starting uvpn without privileges (launch.h).
 
 #include <winsock2.h>

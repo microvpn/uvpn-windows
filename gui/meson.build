@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+
 gui_res = winmod.compile_resources('uvpn-gui.rc',
   include_directories : rc_inc,
   depend_files : files('../common/version.rc', 'uvpn-gui.manifest', 'icons/connected.ico',

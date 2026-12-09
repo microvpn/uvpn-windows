@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: its files and the profiles (profiles.h).
 
 #include <windows.h>

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 # Writes the tray icons (gui/icons/*.ico): a disc in the state's colour
 # with a white ring, at 16, 24, 32 and 48 px.  Standard library only; run
 # it again after changing a colour.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service --fake-uvpn (fake_uvpn.h).
 
 #include <winsock2.h>

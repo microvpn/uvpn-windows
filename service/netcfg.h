@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: what the service configures on the system for a uvpn
 // session: addresses, routes and MTU on the adapter, redirect-gateway and
 // DNS (NRPT).  helper.cpp drives it from uvpn's requests (docs/PRIVSEP.md

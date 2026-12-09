@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the helper end of uvpn's channel; see helper.h.
 
 #include <winsock2.h>

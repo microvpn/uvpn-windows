@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-windows: small helpers shared by the service and the GUI.
 
 #pragma once

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the session, at most one uvpn at a time.
 //
 // connect() starts uvpn (launch.cpp) and three threads that last as long

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: who is asking (caller.h).
 
 #include <windows.h>

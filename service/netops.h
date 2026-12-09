@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: what the helper (helper.cpp) may do to the system for a
 // uvpn session, behind an interface: NetConfig (netcfg.cpp) does it, a test
 // can stand in for it.

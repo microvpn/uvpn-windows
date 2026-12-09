@@ -1,3 +1,4 @@
+; SPDX-License-Identifier: MPL-2.0
 ; uvpn-windows installer (Inno Setup 6).
 ;
 ;   iscc /DAppVersion=0.1.2 /DBuildDir=..\build installer\uvpn.iss

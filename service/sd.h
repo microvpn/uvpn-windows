@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: a security descriptor from SDDL, for CreateFile and
 // friends.
 

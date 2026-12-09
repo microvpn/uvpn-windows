@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the Windows service that runs uvpn.
 //
 //   uvpn-service                  run as the service (started by the SCM)

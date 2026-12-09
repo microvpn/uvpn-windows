@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #pragma once
 
 // in this order: the GUI indexes them from IDI_DISCONNECTED

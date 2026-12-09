@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-service: addresses, routes, redirect-gateway and DNS (NRPT) for a
 // uvpn session; see netcfg.h.
 

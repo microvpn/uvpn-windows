@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 // uvpn-windows: the pipe protocol between uvpn-service and its clients
 // (uvpn-gui, uvpn-service --ctl).
 //
