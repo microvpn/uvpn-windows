@@ -1,5 +1,5 @@
 project('uvpn-windows', 'c', 'cpp',
-  version         : '0.1.1',
+  version         : '0.1.2',
   meson_version   : '>=1.1',
   default_options : [
     'cpp_std=c++17',

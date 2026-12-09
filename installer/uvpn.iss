@@ -1,6 +1,6 @@
 ; uvpn-windows installer (Inno Setup 6).
 ;
-;   iscc /DAppVersion=0.1.1 /DBuildDir=..\build installer\uvpn.iss
+;   iscc /DAppVersion=0.1.2 /DBuildDir=..\build installer\uvpn.iss
 ;
 ; (/DSignTool for a signed release: see SignTool below.)
 ;
@@ -9,7 +9,7 @@
 ; and registers and starts the service; uninstall runs --uninstall.
 
 #ifndef AppVersion
-  #define AppVersion "0.1.1"
+  #define AppVersion "0.1.2"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\build"
