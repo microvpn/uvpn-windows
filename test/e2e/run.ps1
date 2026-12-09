@@ -2,8 +2,8 @@
 # The end-to-end tests, on a machine with uvpn installed, against the three
 # servers up.sh started (the profile in -Dir, their addresses in
 # $env:E2E_SERVER_A, _B and _C): serverA and serverB with split DNS,
-# serverC full tunnel, all in one profile.  Each test checks what it is
-# about and that the session leaves nothing behind.  Exit code 1 if any
+# serverC full tunnel, all in one profile, and A and B alone.  Each test
+# checks what it is about and that the session leaves nothing behind.  Exit code 1 if any
 # test failed.
 param([Parameter(Mandatory)][string]$Dir)
 
@@ -25,10 +25,10 @@ function Wait-Until([scriptblock]$cond, [int]$secs, [string]$what) {
 	'{0} after {1:N1} s' -f $what, ((Get-Date) - $t).TotalSeconds
 }
 
-# All three peers up
-function All-Up {
+# All (three) peers up
+function All-Up([int]$n = 3) {
 	$p = (Ctl status) -split "`n" | Where-Object { $_ -match '^peer:' }
-	@($p | Where-Object { $_ -match 'state=up' }).Count -ge 3
+	@($p | Where-Object { $_ -match 'state=up' }).Count -ge $n
 }
 
 function Disconnect {
@@ -42,15 +42,105 @@ function Public-IP { (Invoke-RestMethod http://ipv4.icanhazip.com -TimeoutSec 15
 $adapter = Get-NetAdapter | Where-Object InterfaceDescription -match 'OpenVPN Data Channel Offload' | Select-Object -First 1
 if (-not $adapter) { throw 'no uvpn adapter' }
 
+# The runner's own DNS server, on its way to the internet outside the
+# tunnel: what the DNS block must keep DNS away from
+$lan_dns = Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } |
+	ForEach-Object { (Get-DnsClientServerAddress -InterfaceIndex $_.ifIndex -AddressFamily IPv4).ServerAddresses } |
+	Select-Object -First 1
+if (-not $lan_dns) { throw 'no DNS server on the runner' }
+Write-Host "the runner's DNS server: $lan_dns"
+
+# Does the runner's DNS server answer a query for example.com, over UDP
+# or over TCP?  Sent from this process's own socket, as an application
+# that skips the system resolver sends it.  (Resolve-DnsName -Server is no
+# test: Windows Server may answer it from the DNS client's cache, without
+# a packet.)
+function LAN-DNS([switch]$Tcp) {
+	# example.com A, id 0x1234, recursion desired
+	$q = [byte[]](0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 7) + [Text.Encoding]::ASCII.GetBytes('example') +
+		[byte[]](3) + [Text.Encoding]::ASCII.GetBytes('com') + [byte[]](0, 0, 1, 0, 1)
+	try {
+		if ($Tcp) {
+			$c = [Net.Sockets.TcpClient]::new()
+			try {
+				if (-not $c.ConnectAsync($lan_dns, 53).Wait(3000)) { return $false }
+				$st = $c.GetStream()
+				$st.ReadTimeout = 3000
+				$m = [byte[]](0, $q.Length) + $q # length first
+				$st.Write($m, 0, $m.Length)
+				$r = [byte[]]::new(512)
+				$n = $st.Read($r, 0, $r.Length)
+				return $n -gt 14 -and $r[2] -eq 0x12 -and $r[3] -eq 0x34
+			} finally { $c.Dispose() }
+		}
+		$u = [Net.Sockets.UdpClient]::new()
+		try {
+			$u.Client.ReceiveTimeout = 3000
+			$null = $u.Send($q, $q.Length, $lan_dns, 53)
+			$from = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+			$r = $u.Receive([ref]$from)
+			return $r.Length -gt 12 -and $r[0] -eq 0x12 -and $r[1] -eq 0x34
+		} finally { $u.Dispose() }
+	} catch { $false }
+}
+
+# What WFP did with DNS to the runner's DNS server since @since: the
+# connection audit events (5156 permitted, 5157 blocked) with the filter
+# that decided, and the sublayers in order
+function WFP-Diag([datetime]$since) {
+	$f = Join-Path $env:TEMP "e2e-wfp-$([guid]::NewGuid()).xml"
+	netsh wfp show filters file=$f | Out-Null
+	[xml]$filters = Get-Content $f -Raw
+	Remove-Item $f -ErrorAction SilentlyContinue
+	Start-Sleep 2 # the audit events take a moment
+	$ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5156, 5157; StartTime = $since } -ErrorAction SilentlyContinue |
+		ForEach-Object {
+			$d = @{}
+			([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }
+			if ($d.DestAddress -eq $lan_dns -and $d.DestPort -eq '53') {
+				$flt = $filters.SelectSingleNode("//filters/item[filterId='$($d.FilterRTID)']")
+				'{0} {1} {2} proto {3} layer {4}: filter {5} "{6}" ({7}, sublayer {8})' -f $_.TimeCreated.ToString('HH:mm:ss'),
+					@{ 5156 = 'PERMITTED'; 5157 = 'BLOCKED' }[$_.Id], $d.Application, $d.Protocol, $d.LayerName,
+					$d.FilterRTID, $flt.displayData.name, $flt.action.type, $flt.subLayerKey
+			}
+		})
+	"audit events for $lan_dns`:53: $($ev.Count)"
+	$ev | Select-Object -First 20
+	$f = Join-Path $env:TEMP "e2e-wfp-$([guid]::NewGuid()).xml"
+	netsh wfp show state file=$f | Out-Null
+	# the dump goes on after its root element ends: keep the first one
+	$t = Get-Content $f -Raw
+	[xml]$state = $t.Substring(0, $t.IndexOf('</wfpstate>') + '</wfpstate>'.Length)
+	Remove-Item $f -ErrorAction SilentlyContinue
+	'sublayers, heaviest first:'
+	$state.SelectNodes('//subLayers/item') | Sort-Object { [int]$_.weight } -Descending |
+		ForEach-Object { '  {0,5} {1} {2}' -f $_.weight, $_.subLayerKey, $_.displayData.name }
+	'filters at ALE_AUTH_CONNECT that permit and clear the action right (hard permits):'
+	$filters.SelectNodes('//filters/item') | Where-Object {
+		$_.layerKey -match 'ALE_AUTH_CONNECT' -and $_.action.type -eq 'FWP_ACTION_PERMIT' -and
+		$_.flags.InnerText -match 'CLEAR_ACTION_RIGHT'
+	} | ForEach-Object { '  {0} "{1}" sublayer {2} weight {3}' -f $_.filterId, $_.displayData.name, $_.subLayerKey, $_.effectiveWeight.uint64 }
+}
+
+# uvpn's DNS block filters in WFP
+function WFP-Block {
+	$f = Join-Path $env:TEMP "e2e-wfp-$([guid]::NewGuid()).xml"
+	netsh wfp show filters file=$f | Out-Null
+	$n = @(Select-String -Path $f -SimpleMatch 'uvpn: block DNS').Count
+	Remove-Item $f -ErrorAction SilentlyContinue
+	$n
+}
+
 # Nothing of a session left: addresses and routes on the adapter, DNS
-# rules, host routes to the servers
+# rules, host routes to the servers, the DNS block
 function Assert-Clean([string]$when) {
 	$addrs = @(Get-NetIPAddress -InterfaceIndex $adapter.ifIndex -ErrorAction SilentlyContinue | Where-Object PrefixOrigin -eq Manual)
 	$routes = @(Get-NetRoute -InterfaceIndex $adapter.ifIndex -ErrorAction SilentlyContinue | Where-Object Protocol -eq NetMgmt)
 	$nrpt = @(Get-DnsClientNrptRule)
 	$bypass = @(Get-NetRoute -DestinationPrefix ($servers.Values | ForEach-Object { "$_/32" }) -ErrorAction SilentlyContinue)
-	if ($addrs.Count + $routes.Count + $nrpt.Count + $bypass.Count) {
-		throw "left behind $when`: $($addrs.Count) addresses, $($routes.Count) routes on the adapter, $($nrpt.Count) DNS rules, $($bypass.Count) server routes"
+	$wfp = WFP-Block
+	if ($addrs.Count + $routes.Count + $nrpt.Count + $bypass.Count + $wfp) {
+		throw "left behind $when`: $($addrs.Count) addresses, $($routes.Count) routes on the adapter, $($nrpt.Count) DNS rules, $($bypass.Count) server routes, $wfp DNS block filters"
 	}
 	"clean $when"
 }
@@ -76,6 +166,8 @@ function Show-State {
 		catch { "$h asking 10.$n.0.1 directly: $_" }
 		"ping 10.$n.0.1: " + (Test-Connection "10.$n.0.1" -Count 1 -Quiet)
 	}
+	"the runner's DNS server $lan_dns answers: UDP $(LAN-DNS), TCP $(LAN-DNS -Tcp)"
+	"uvpn DNS block filters: $(WFP-Block)"
 	Write-Host '--- log'; Write-Host (Ctl log)
 }
 
@@ -94,12 +186,20 @@ function Test([string]$name, [scriptblock]$body) {
 }
 
 Write-Host (Ctl add "$Dir\three-servers.conf" e2e)
+# A and B alone: split DNS, no full tunnel
+(Get-Content "$Dir\three-servers.conf" -Raw) -replace '(?s)<peer>\s*name serverC.*?</peer>\s*', '' |
+	Set-Content "$Dir\two-servers.conf"
+Write-Host (Ctl add "$Dir\two-servers.conf" e2e-split)
+if (-not (LAN-DNS)) { throw "the runner's DNS server $lan_dns does not answer before any test" }
 $home_ip = Public-IP
 Write-Host "the internet sees this runner as $home_ip"
 
 Test 'Three servers: split DNS through A and B, the rest through C' {
+	# which WFP filter decides, in the Security log, if DNS leaks
+	auditpol /set /subcategory:"Filtering Platform Connection" /success:enable /failure:enable | Out-Null
 	Ctl connect e2e
 	Wait-Until { All-Up } 240 'all three servers up'
+	$since = Get-Date
 	$via = Public-IP
 	if ($via -ne $servers.C) { throw "the internet sees $via, not serverC ($($servers.C))" }
 	"the internet sees ${via}: serverC"
@@ -128,6 +228,17 @@ Test 'Three servers: split DNS through A and B, the rest through C' {
 		"$h -> $a, ${aaaa}: '$page'; fd$n::1 answers"
 	}
 	if (Resolve-DnsName resource.serverz.vpn -DnsOnly -ErrorAction SilentlyContinue) { throw 'a name of no server resolved' }
+	# A full tunnel with DNS for all names (C's): no DNS outside the tunnel,
+	# from applications that skip the system resolver either.  The split
+	# DNS test below shows that the runner's DNS server answers otherwise.
+	$udp = LAN-DNS
+	$tcp = LAN-DNS -Tcp
+	if ($udp -or $tcp) { WFP-Diag $since }
+	auditpol /set /subcategory:"Filtering Platform Connection" /success:disable /failure:disable | Out-Null
+	if ($udp) { throw "DNS leaks: the runner's DNS server $lan_dns answers over UDP" }
+	if ($tcp) { throw "DNS leaks: the runner's DNS server $lan_dns answers over TCP" }
+	if (-not (WFP-Block)) { throw 'no DNS block filters' }
+	"the runner's DNS server $lan_dns answers neither over UDP nor over TCP"
 	Disconnect
 	Assert-Clean 'after disconnect'
 	$after = Public-IP
@@ -135,6 +246,26 @@ Test 'Three servers: split DNS through A and B, the rest through C' {
 	"afterwards the internet sees $after again"
 }
 
+Test 'Split DNS only: DNS outside the tunnel is left alone' {
+	Ctl connect e2e-split
+	Wait-Until { All-Up 2 } 240 'serverA and serverB up'
+	foreach ($x in 'A', 'B') {
+		$n = @{ A = 88; B = 89 }[$x]
+		$h = "resource.server$($x.ToLower()).vpn"
+		$a = (Resolve-DnsName $h -Type A -DnsOnly).IPAddress
+		if ($a -ne "10.$n.0.1") { throw "$h is '$a', not 10.$n.0.1" }
+		"$h -> $a"
+	}
+	if (-not (LAN-DNS)) { throw "the runner's DNS server $lan_dns does not answer with split DNS only" }
+	if (WFP-Block) { throw 'DNS block filters with split DNS only' }
+	"the runner's DNS server $lan_dns answers, outside the tunnel (over TCP too: $(LAN-DNS -Tcp))"
+	$via = Public-IP
+	if ($via -ne $home_ip) { throw "the internet sees $via, not $home_ip" }
+	Disconnect
+	Assert-Clean 'after disconnect'
+}
+
+# with the DNS block on, so that its teardown is tested too
 Test 'uvpn killed' {
 	Ctl connect e2e
 	Wait-Until { All-Up } 120 'all three servers up'
@@ -175,6 +306,7 @@ Test 'A standard user connects, but cannot add profiles' {
 }
 
 Ctl remove e2e | Out-Null
+Ctl remove e2e-split | Out-Null
 
 $summary = "## uvpn end-to-end`n`n| Test | Result |`n| --- | --- |`n"
 foreach ($k in $results.Keys) { $summary += "| $k | $($results[$k]) |`n" }
