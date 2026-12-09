@@ -61,4 +61,13 @@ executable('uvpn-service',
                          cpp.find_library('iphlpapi'), cpp.find_library('ws2_32')],
   install             : true)
 
+# The service's unit tests: Helper (with a stand-in for NetConfig), profiles,
+# the message format
+test('service', executable('uvpn-service-test',
+  'test/service_test.cpp', 'service/helper.cpp', 'service/profiles.cpp',
+  include_directories : [common_inc, include_directories('service')],
+  cpp_args            : win_args,
+  dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
+                         cpp.find_library('shell32'), cpp.find_library('ws2_32')]))
+
 subdir('gui')

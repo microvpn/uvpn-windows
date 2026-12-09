@@ -10,7 +10,7 @@
 #include <functional>
 #include <string>
 
-#include "netcfg.h"
+#include "netops.h"
 #include "proto.h"
 
 class Helper {
@@ -19,13 +19,13 @@ public:
 	// GUI.  The helper does not act on them.
 	using Notice = std::function<void(const proto::Msg &)>;
 
-	Helper(NetConfig &net, Notice notice) : net_(net), notice_(std::move(notice)) {}
+	Helper(NetOps &net, Notice notice) : net_(net), notice_(std::move(notice)) {}
 
 	// One request: the reply to send back.
 	proto::Msg handle(const proto::Msg &req);
 
 private:
-	NetConfig &net_;
+	NetOps &net_;
 	Notice notice_;
 	bool hello_ = false;
 };

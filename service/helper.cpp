@@ -246,21 +246,12 @@ Msg Helper::handle(const Msg &req)
 							     ", the helper speaks " +
 							     std::to_string(VERSION)};
 			hello_ = true;
-			NET_LUID luid = net_.luid();
-			wchar_t alias[NDIS_IF_MAX_STRING_SIZE + 1] = L"";
-			NET_IFINDEX index = 0;
-			ConvertInterfaceLuidToAlias(&luid, alias, ARRAYSIZE(alias));
-			ConvertInterfaceLuidToIndex(&luid, &index);
-			MIB_IPINTERFACE_ROW row;
-			InitializeIpInterfaceEntry(&row);
-			row.Family = AF_INET;
-			row.InterfaceLuid = luid;
-			ULONG mtu = GetIpInterfaceEntry(&row) == NO_ERROR ? row.NlMtu : 1500;
+			NetOps::IfInfo i = net_.ifinfo();
 			reply.set("status", "ok")
 				.set("version", std::to_string(VERSION))
-				.set("ifname", util::narrow(alias))
-				.set("ifindex", std::to_string(index))
-				.set("mtu", std::to_string(mtu));
+				.set("ifname", i.name)
+				.set("ifindex", std::to_string(i.index))
+				.set("mtu", std::to_string(i.mtu));
 			return reply;
 		}
 

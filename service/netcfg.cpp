@@ -310,6 +310,25 @@ void NetConfig::end()
 // ---------------------------------------------------------------------
 // The adapter: MTU, addresses, routes
 
+NetOps::IfInfo NetConfig::ifinfo() const
+{
+	IfInfo i;
+	NET_LUID luid = luid_;
+	wchar_t alias[NDIS_IF_MAX_STRING_SIZE + 1] = L"";
+	NET_IFINDEX index = 0;
+	ConvertInterfaceLuidToAlias(&luid, alias, ARRAYSIZE(alias));
+	ConvertInterfaceLuidToIndex(&luid, &index);
+	MIB_IPINTERFACE_ROW row;
+	InitializeIpInterfaceEntry(&row);
+	row.Family = AF_INET;
+	row.InterfaceLuid = luid;
+	if (GetIpInterfaceEntry(&row) == NO_ERROR)
+		i.mtu = row.NlMtu;
+	i.name = util::narrow(alias);
+	i.index = index;
+	return i;
+}
+
 DWORD NetConfig::set_mtu(ULONG mtu)
 {
 	DWORD ret = NO_ERROR;

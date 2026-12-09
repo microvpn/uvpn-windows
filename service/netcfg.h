@@ -23,7 +23,9 @@
 #include <string>
 #include <vector>
 
-class NetConfig {
+#include "netops.h"
+
+class NetConfig : public NetOps {
 public:
 	using Log = std::function<void(const std::string &)>;
 
@@ -40,40 +42,29 @@ public:
 	// The session is over: undo everything, clear the adapter.
 	void end();
 
-	bool active() const { return have_luid_; }
-	NET_LUID luid() const { return luid_; }
-
-	// The operations: NO_ERROR, or a Win32 error.  Arguments are checked
-	// by the caller (helper.cpp).
-	DWORD set_mtu(ULONG mtu);
-	DWORD addr_add(const SOCKADDR_INET &a, int prefix);
-	DWORD addr_del(const SOCKADDR_INET &a, int prefix);
+	// NetOps (see there)
+	bool active() const override { return have_luid_; }
+	IfInfo ifinfo() const override;
+	DWORD set_mtu(ULONG mtu) override;
+	DWORD addr_add(const SOCKADDR_INET &a, int prefix) override;
+	DWORD addr_del(const SOCKADDR_INET &a, int prefix) override;
 	DWORD route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_INET *gw,
-			ULONG metric);
-	DWORD route_del(const SOCKADDR_INET &dst, int prefix);
-	// @gw: the tunnel's gateway per family (v4, v6), unused if !@fam
+			ULONG metric) override;
+	DWORD route_del(const SOCKADDR_INET &dst, int prefix) override;
 	DWORD redirect_on(const std::vector<SOCKADDR_INET> &remotes, const SOCKADDR_INET gw[2],
-			  const bool fam[2]);
-	void redirect_off();
-	// uvpn connects to the server @a (notice-peer addr): a route through
-	// the tunnel that covers it, now or later, gets a host route to it
-	// outside the tunnel first, as redirect_on()'s do
-	void server_seen(const SOCKADDR_INET &a);
+			  const bool fam[2]) override;
+	void redirect_off() override;
+	void server_seen(const SOCKADDR_INET &a) override;
 	DWORD dns_set(const std::string &name, const std::vector<std::string> &servers,
-		      const std::vector<std::string> &domains);
-	bool dns_clear(const std::string &name);
+		      const std::vector<std::string> &domains) override;
+	bool dns_clear(const std::string &name) override;
+	const std::vector<Addr> &addrs() const override { return addrs_; }
+	size_t route_count() const override { return routes_.size(); }
+	bool redirecting() const override { return redirect_[0] || redirect_[1]; }
+	size_t dns_count() const override { return nrpt_.size(); }
+	bool has_dns(const std::string &name) const override { return nrpt_.count(name) != 0; }
 
-	// What this session added, for the helper's checks
-	struct Addr {
-		SOCKADDR_INET a;
-		int prefix;
-	};
-	const std::vector<Addr> &addrs() const { return addrs_; }
-	size_t route_count() const { return routes_.size(); }
 	bool has_route(const SOCKADDR_INET &dst, int prefix) const;
-	bool redirecting() const { return redirect_[0] || redirect_[1]; }
-	size_t dns_count() const { return nrpt_.size(); }
-	bool has_dns(const std::string &name) const { return nrpt_.count(name) != 0; }
 
 private:
 	struct Route {
