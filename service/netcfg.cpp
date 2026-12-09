@@ -518,11 +518,26 @@ DWORD NetConfig::redirect_on(const std::vector<SOCKADDR_INET> &remotes, const SO
 		log_("uvpn-service: IPv" + std::string(v6 ? "6" : "4") +
 		     " traffic goes through the tunnel, via " + addr_str(gw[v6]));
 	}
+	for (auto &r : remotes)
+		redirect_remotes_.push_back(addr_str(r));
 	return NO_ERROR;
+}
+
+bool NetConfig::redirect_for(const std::string &remote) const
+{
+	SOCKADDR_INET a;
+	if (!redirecting() || !parse_addr(remote, &a))
+		return false;
+	std::string s = addr_str(a);
+	for (auto &r : redirect_remotes_)
+		if (r == s)
+			return true;
+	return false;
 }
 
 void NetConfig::redirect_off()
 {
+	redirect_remotes_.clear();
 	for (int v6 = 0; v6 < 2; v6++) {
 		if (!redirect_[v6])
 			continue;
@@ -690,6 +705,7 @@ DWORD NetConfig::dns_set(const std::string &name, const std::vector<std::string>
 	RegSetValueExW(k, L"IPSECCARestriction", 0, REG_SZ, (const BYTE *)L"", sizeof(wchar_t));
 	RegCloseKey(k);
 	nrpt_[name] = key;
+	dns_[name] = Dns{servers, domains};
 	nrpt_apply(gpo);
 	std::string doms;
 	for (auto &d : domains)
@@ -709,6 +725,7 @@ bool NetConfig::dns_clear(const std::string &name)
 	RegDeleteKeyW(HKEY_LOCAL_MACHINE, it->second.c_str());
 	nrpt_apply(it->second.rfind(NRPT_GPO, 0) == 0);
 	nrpt_.erase(it);
+	dns_.erase(name);
 	return true;
 }
 

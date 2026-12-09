@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <deque>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -61,6 +62,7 @@ private:
 		std::string name, kind, state, remote, proto, addr, vpn4, vpn6;
 		std::string rx = "0", tx = "0";
 		uint64_t retry_at = 0;
+		uint64_t up_at = 0; // GetTickCount64() when it came up
 	};
 
 	// May @c see and steer the session (the current one, or the last)?
@@ -71,6 +73,7 @@ private:
 	void auth_clear_locked();
 	void notice_locked(const proto::Msg &m);
 	Peer *find_peer_locked(const std::string &name);
+	void peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const;
 	void peer_locked(const proto::Msg &m);
 	void update_state_locked();
 	void send_locked(const std::string &msg);
@@ -93,6 +96,13 @@ private:
 	std::set<std::string> connected_; // servers uvpn reports up
 	std::vector<Peer> peers_;         // every peer of the profile
 	bool peers_full_ = false;
+	// the servers up, by name (as in dns-set): the peer each is a remote
+	// of, and its address (notice-connected)
+	struct Server {
+		std::string peer, remote;
+	};
+	std::map<std::string, Server> servers_;
+	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
 	// the last authentication uvpn asked for: a URL to open or a challenge
 	std::string auth_name_, auth_peer_, auth_url_, auth_challenge_;
 	bool auth_echo_ = false;

@@ -10,6 +10,7 @@
 //   request                         reply
 //   cmd=hello                       ok=1 version=1
 //   cmd=status                      ok=1 state=… active=… profile=… (one each)
+//                                   [uptime=SECONDS] [dns-block=1]
 //                                   [peer=… (one each)]
 //                                   [auth=SEQ auth-name=… [auth-peer=…]
 //                                    auth-url=… | auth-challenge=…
@@ -30,7 +31,13 @@
 // for the one at the top of the profile), then space-separated key=value:
 // kind=server|mesh state=connecting|up|down|waiting [remote=HOST:PORT
 // proto=udp|tcp addr=A] [vpn4=A vpn6=A rx=BYTES tx=BYTES: in up]
-// [retry=SECONDS: in down].  No value has a space.
+// [retry=SECONDS: in down].  Also in up: [uptime=SECONDS] [redirect=1: its
+// server carries all traffic] [dns=A,A [domains=D,D]: its server's DNS
+// servers, for those domains, or with no domains for all names].  No value
+// has a space.
+//
+// uptime (top level) is how long the session has been connected, while
+// it is; dns-block=1 means DNS outside the tunnel is blocked.
 //
 // auth is a server asking the user to authenticate, until the server is up
 // or gone or it times out: auth-url is a page to sign in on (it comes from

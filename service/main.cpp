@@ -150,6 +150,10 @@ int ctl(int argc, wchar_t **argv)
 		if (!r.get("active").empty())
 			printf(" (%s)", r.get("active").c_str());
 		printf("\n");
+		if (!r.get("uptime").empty())
+			printf("uptime: %s\n", r.get("uptime").c_str());
+		if (!r.get("dns-block").empty())
+			printf("dns-block: %s\n", r.get("dns-block").c_str());
 		for (auto &p : r.all("profile"))
 			printf("profile: %s\n", p.c_str());
 		for (auto &p : r.all("peer"))

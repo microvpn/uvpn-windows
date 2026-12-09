@@ -75,6 +75,20 @@ public:
 
 	bool has_route(const SOCKADDR_INET &dst, int prefix) const;
 
+	// For the status: is a redirect in force for the server at @remote (an
+	// address, as notice-connected has it)?  The DNS set for a server name
+	// (null if none), and whether DNS outside the tunnel is blocked
+	struct Dns {
+		std::vector<std::string> servers, domains; // no domain: all names
+	};
+	bool redirect_for(const std::string &remote) const;
+	const Dns *dns_of(const std::string &name) const
+	{
+		auto it = dns_.find(name);
+		return it == dns_.end() ? nullptr : &it->second;
+	}
+	bool dns_blocked() const { return wfp_.is_on(); }
+
 private:
 	struct Route {
 		MIB_IPFORWARD_ROW2 row;
@@ -95,9 +109,11 @@ private:
 	std::vector<Route> routes_;
 	bool redirect_[2] = {false, false};
 	SOCKADDR_INET redirect_gw_[2] = {};
+	std::vector<std::string> redirect_remotes_; // redirect_on()'s, as addr_str()
 	std::vector<MIB_IPFORWARD_ROW2> bypass_;
 	std::vector<SOCKADDR_INET> servers_; // server_seen()
 	std::map<std::string, std::wstring> nrpt_; // name: the rule's key
+	std::map<std::string, Dns> dns_;          // name: what dns_set() set
 	int nrpt_seq_ = 0;
 	std::set<std::string> blocks_; // names with dns_block()
 	DnsBlock wfp_;

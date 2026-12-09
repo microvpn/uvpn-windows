@@ -25,6 +25,11 @@ function Wait-Until([scriptblock]$cond, [int]$secs, [string]$what) {
 	'{0} after {1:N1} s' -f $what, ((Get-Date) - $t).TotalSeconds
 }
 
+# The status line of peer $name
+function Peer-Line([string]$name) {
+	(Ctl status) -split "`r?`n" | Where-Object { $_ -match "^peer: $name " } | Select-Object -First 1
+}
+
 # All (three) peers up
 function All-Up([int]$n = 3) {
 	$p = (Ctl status) -split "`n" | Where-Object { $_ -match '^peer:' }
@@ -239,6 +244,22 @@ Test 'Three servers: split DNS through A and B, the rest through C' {
 	if ($tcp) { throw "DNS leaks: the runner's DNS server $lan_dns answers over TCP" }
 	if (-not (WFP-Block)) { throw 'no DNS block filters' }
 	"the runner's DNS server $lan_dns answers neither over UDP nor over TCP"
+	# what the status tells the GUI
+	$st = Ctl status
+	if ($st -notmatch '(?m)^dns-block: 1') { throw "status does not say DNS is blocked:`n$st" }
+	if ($st -notmatch '(?m)^uptime: \d+') { throw "status has no uptime:`n$st" }
+	# not $c: Ctl runs that, and sees this scope's variables
+	$sc = Peer-Line serverC
+	if ($sc -notmatch ' redirect=1' -or $sc -notmatch ' dns=1\.1\.1\.1( |$)' -or $sc -match ' domains=' -or
+	    $sc -notmatch ' uptime=\d+') { throw "serverC's status: $sc" }
+	foreach ($x in 'A', 'B') {
+		$n = @{ A = 88; B = 89 }[$x]
+		$l = Peer-Line "server$x"
+		if ($l -match ' redirect=' -or $l -notmatch " dns=10\.$n\.0\.1,fd${n}::1 domains=server$($x.ToLower())\.vpn( |$)") {
+			throw "server${x}'s status: $l"
+		}
+	}
+	"status: serverC carries everything with DNS 1.1.1.1 for all names, A and B split DNS, DNS blocked"
 	Disconnect
 	Assert-Clean 'after disconnect'
 	$after = Public-IP
@@ -258,6 +279,8 @@ Test 'Split DNS only: DNS outside the tunnel is left alone' {
 	}
 	if (-not (LAN-DNS)) { throw "the runner's DNS server $lan_dns does not answer with split DNS only" }
 	if (WFP-Block) { throw 'DNS block filters with split DNS only' }
+	$st = Ctl status
+	if ($st -match '(?m)^dns-block:' -or $st -match ' redirect=1') { throw "status says DNS is blocked or a server carries everything:`n$st" }
 	"the runner's DNS server $lan_dns answers, outside the tunnel (over TCP too: $(LAN-DNS -Tcp))"
 	$via = Public-IP
 	if ($via -ne $home_ip) { throw "the internet sees $via, not $home_ip" }

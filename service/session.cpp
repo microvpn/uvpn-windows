@@ -57,7 +57,12 @@ Msg Session::status(const Caller &c)
 {
 	std::lock_guard<std::mutex> l(mu_);
 	Msg m = proto::ok();
+	uint64_t now = GetTickCount64();
 	m.set("state", name(state_)).set("active", active_);
+	if (state_ == State::connected && connected_at_)
+		m.set("uptime", std::to_string((now - connected_at_) / 1000));
+	if (net_.dns_blocked())
+		m.set("dns-block", "1");
 	if (may_locked(c) && auth_pending_locked()) {
 		m.set("auth", std::to_string(auth_seq_)).set("auth-name", auth_name_);
 		if (!auth_peer_.empty())
@@ -70,7 +75,6 @@ Msg Session::status(const Caller &c)
 	}
 	for (auto &p : list_profiles())
 		m.set("profile", p);
-	uint64_t now = GetTickCount64();
 	for (auto &p : peers_) {
 		std::string v = p.name + " kind=" + p.kind + " state=" + p.state;
 		for (auto &kv : {std::make_pair("remote", &p.remote), std::make_pair("proto", &p.proto),
@@ -83,9 +87,43 @@ Msg Session::status(const Caller &c)
 			     std::to_string(p.retry_at > now ? (p.retry_at - now + 999) / 1000 : 0);
 		if (p.state == "up")
 			v += " rx=" + p.rx + " tx=" + p.tx;
+		peer_extras_locked(p, v, now);
 		m.set("peer", v);
 	}
 	return m;
+}
+
+// An up peer's uptime, and what its server does for the system: the
+// redirect (the one whose remote is the server's), and its DNS (no
+// domains: for all names)
+void Session::peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const
+{
+	if (p.state != "up")
+		return;
+	if (p.up_at)
+		v += " uptime=" + std::to_string((now - p.up_at) / 1000);
+	auto join = [](const std::vector<std::string> &xs) {
+		std::string s;
+		for (auto &x : xs)
+			s += (s.empty() ? "" : ",") + x;
+		return s;
+	};
+	bool redirect = false;
+	const NetConfig::Dns *d = nullptr;
+	for (auto &s : servers_) {
+		if (s.second.peer != p.name)
+			continue;
+		redirect |= net_.redirect_for(s.second.remote);
+		if (!d)
+			d = net_.dns_of(s.first);
+	}
+	if (redirect)
+		v += " redirect=1";
+	if (d) {
+		v += " dns=" + join(d->servers);
+		if (!d->domains.empty())
+			v += " domains=" + join(d->domains);
+	}
 }
 
 Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)
@@ -279,12 +317,16 @@ void Session::notice_locked(const Msg &m)
 		if (name == auth_name_)
 			auth_clear_locked();
 		connected_.insert(name);
+		// without a peer, the peer of the same name
+		if (servers_.size() < MAX_PEERS || servers_.count(name))
+			servers_[name] = {m.get("peer").empty() ? name : m.get("peer"), m.get("remote")};
 		update_state_locked();
 		append_locked("uvpn-service: connected to " + name);
 	} else if (op == "notice-disconnected") {
 		if (name == auth_name_)
 			auth_clear_locked();
 		connected_.erase(name);
+		servers_.erase(name);
 		update_state_locked();
 		append_locked("uvpn-service: disconnected from " + name);
 	} else if (op == "notice-peer") {
@@ -344,6 +386,10 @@ void Session::peer_locked(const Msg &m)
 		p = &peers_.back();
 	}
 	bool changed = p->state != state || p->remote != m.get("remote");
+	if (state != "up")
+		p->up_at = 0;
+	else if (p->state != "up")
+		p->up_at = GetTickCount64();
 	p->kind = m.get("kind");
 	p->state = state;
 	p->remote = m.get("remote");
@@ -384,6 +430,8 @@ void Session::update_state_locked()
 		for (auto &p : peers_)
 			up |= p.state == "up";
 	}
+	if (up && state_ != State::connected)
+		connected_at_ = GetTickCount64();
 	state_ = up ? State::connected : State::connecting;
 }
 
@@ -415,6 +463,7 @@ void Session::end_locked()
 	uvpn_ = Uvpn{};
 	net_.end();
 	connected_.clear();
+	servers_.clear();
 	peers_.clear();
 	auth_clear_locked();
 	state_ = State::disconnected;
