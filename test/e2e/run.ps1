@@ -204,6 +204,8 @@ Test 'Three servers: split DNS through A and B, the rest through C' {
 	auditpol /set /subcategory:"Filtering Platform Connection" /success:enable /failure:enable | Out-Null
 	Ctl connect e2e
 	Wait-Until { All-Up } 240 'all three servers up'
+	# how long uvpn took to start
+	(Ctl log) -split "`r?`n" | Where-Object { $_ -match 'uvpn started:|first line came' }
 	$since = Get-Date
 	$via = Public-IP
 	if ($via -ne $servers.C) { throw "the internet sees $via, not serverC ($($servers.C))" }

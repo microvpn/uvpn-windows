@@ -94,6 +94,8 @@ private:
 	Uvpn uvpn_;
 	uint64_t out_done_ = 0; // the epoch whose output the reader has taken in full
 	std::set<std::string> connected_; // servers uvpn reports up
+	ULONGLONG started_ = 0;           // when uvpn was let run
+	bool first_line_ = false;         // and it has said something since
 	std::vector<Peer> peers_;         // every peer of the profile
 	bool peers_full_ = false;
 	// the servers up, by name (as in dns-set): the peer each is a remote

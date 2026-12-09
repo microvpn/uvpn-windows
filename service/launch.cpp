@@ -267,7 +267,9 @@ void Uvpn::close()
 std::string launch(const std::string &name, Uvpn *u)
 {
 	Start st;
+	ULONGLONG t0 = GetTickCount64();
 	std::string err = prepare(name, &st);
+	u->prepare_ms = GetTickCount64() - t0;
 	if (!err.empty())
 		return err;
 	u->chan = st.chan;
@@ -311,10 +313,12 @@ std::string launch(const std::string &name, Uvpn *u)
 	PROCESS_INFORMATION pi;
 	std::wstring cmdline = st.cmd; // CreateProcessW may write to it
 	DWORD flags = CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+	t0 = GetTickCount64();
 	ok = ok && CreateProcessAsUserW(st.token, nullptr, cmdline.data(), nullptr, nullptr, TRUE,
 					flags, nullptr, util::exe_dir().c_str(), &si.StartupInfo,
 					&pi);
 	DWORD e = GetLastError();
+	u->create_ms = GetTickCount64() - t0;
 	if (have_list)
 		DeleteProcThreadAttributeList(si.lpAttributeList);
 	CloseHandle(wr);

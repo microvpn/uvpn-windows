@@ -162,9 +162,12 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	if (!valid_name(profile) ||
 	    GetFileAttributesW(profile_path(profile).c_str()) == INVALID_FILE_ATTRIBUTES)
 		return proto::error("no profile '" + profile + "'");
+	// how long each step takes, for the log: a slow connect is one of them
+	ULONGLONG t0 = GetTickCount64();
 	std::wstring guid = setup::adapter_guid();
 	if (guid.empty())
 		return proto::error("the uvpn adapter is missing: reinstall uvpn");
+	ULONGLONG t_adapter = GetTickCount64() - t0;
 
 	Uvpn u;
 	std::string err = launch(profile, &u);
@@ -172,8 +175,12 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 		return proto::error(err);
 	// The adapter is ours now: clear it (another VPN client may have
 	// used it) before uvpn configures it
+	t0 = GetTickCount64();
 	net_.begin(guid);
+	ULONGLONG t_net = GetTickCount64() - t0;
 	u.resume();
+	started_ = GetTickCount64();
+	first_line_ = false;
 
 	log_.clear();
 	epoch_++;
@@ -190,6 +197,10 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	file_.close();
 	file_.open(log_path(), std::ios::out | std::ios::trunc | std::ios::binary);
 	append_locked("uvpn-service: connecting " + profile);
+	append_locked("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
+		      " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
+		      " ms, its process in " + std::to_string(u.create_ms) +
+		      " ms, the adapter cleared in " + std::to_string(t_net) + " ms");
 
 	std::thread(&Session::reader, this, out, epoch_).detach();
 	std::thread(&Session::channel, this, uvpn_.chan, epoch_).detach();
@@ -537,6 +548,12 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 				line.pop_back();
 			if (epoch_ != epoch)
 				continue;
+			if (!first_line_) {
+				first_line_ = true;
+				append_locked("uvpn-service: uvpn's first line came " +
+					      std::to_string(GetTickCount64() - started_) +
+					      " ms after it was let run");
+			}
 			append_locked(line); // for people only: no events in it
 		}
 	}

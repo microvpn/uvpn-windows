@@ -24,6 +24,9 @@ struct Uvpn {
 	HANDLE job = nullptr;    // its job: it alone, killed when the job is
 	HANDLE chan = nullptr;   // our end of its channel
 	HANDLE out = nullptr;    // its stdout and stderr, to read
+	// how long its start took, ms: its token, desktop and channel; the
+	// process made (suspended)
+	ULONGLONG prepare_ms = 0, create_ms = 0;
 
 	// Let it run
 	void resume();
