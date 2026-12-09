@@ -417,16 +417,19 @@ void NetConfig::server_seen(const SOCKADDR_INET &a)
 	keep_servers_out();
 }
 
-// A host route outside the tunnel for each server a route of ours covers.
+// A host route outside the tunnel for each server a route of ours covers,
+// and for every server of a family we redirect: a profile's other servers
+// must not end up inside the one that carries the default route.
 void NetConfig::keep_servers_out()
 {
-	for (auto &s : servers_)
+	for (auto &s : servers_) {
+		bool out = redirect_[s.si_family == AF_INET6];
 		for (auto &r : routes_)
-			if (covers(r.row.DestinationPrefix.Prefix, r.row.DestinationPrefix.PrefixLength,
-				   s)) {
-				bypass_add(s);
-				break;
-			}
+			out = out || covers(r.row.DestinationPrefix.Prefix,
+					    r.row.DestinationPrefix.PrefixLength, s);
+		if (out)
+			bypass_add(s);
+	}
 }
 
 bool NetConfig::has_route(const SOCKADDR_INET &dst, int prefix) const
@@ -489,11 +492,14 @@ DWORD NetConfig::redirect_on(const std::vector<SOCKADDR_INET> &remotes, const SO
 			     const bool fam[2])
 {
 	redirect_off(); // again: a reconnect, or another server
-	// the servers first: the half routes would make the tunnel the best
-	// route to them
+	// the servers first, this one's and every other we have seen: the half
+	// routes would make the tunnel the best route to them
 	for (auto &r : remotes)
 		if (fam[r.si_family == AF_INET6])
 			bypass_add(r);
+	for (auto &s : servers_)
+		if (fam[s.si_family == AF_INET6])
+			bypass_add(s);
 	for (int v6 = 0; v6 < 2; v6++) {
 		if (!fam[v6])
 			continue;
