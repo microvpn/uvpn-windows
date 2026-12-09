@@ -15,6 +15,7 @@
 
 #include <winsock2.h>
 #include <windows.h>
+#include <aclapi.h>
 #include <sddl.h>
 #include <shlobj.h>
 
@@ -90,15 +91,77 @@ std::wstring data_dir()
 std::wstring config_dir() { return data_dir() + L"\\config"; }
 std::wstring log_path() { return data_dir() + L"\\uvpn.log"; }
 
-// Create our directories, readable by SYSTEM and administrators only,
-// whatever ACL they had (a user could have created them first).
-void make_dirs()
+// A line for the Application event log (the session log lives in the
+// directories this is about)
+void event_log(WORD type, const std::wstring &msg)
 {
-	Sd sd(SDDL_ADMIN);
+	HANDLE src = RegisterEventSourceW(nullptr, L"uvpn");
+	if (!src)
+		return;
+	const wchar_t *s = msg.c_str();
+	ReportEventW(src, type, 0, 0, nullptr, 1, 0, &s, nullptr);
+	DeregisterEventSource(src);
+}
+
+// Is @d a directory of ours: a real one (no junction or link) owned by
+// SYSTEM or the administrators?
+bool trusted_dir(const std::wstring &d)
+{
+	DWORD a = GetFileAttributesW(d.c_str());
+	if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) ||
+	    (a & FILE_ATTRIBUTE_REPARSE_POINT))
+		return false;
+	PSID owner = nullptr;
+	PSECURITY_DESCRIPTOR sd = nullptr;
+	if (GetNamedSecurityInfoW(d.c_str(), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, &owner,
+				  nullptr, nullptr, nullptr, &sd) != ERROR_SUCCESS)
+		return false;
+	bool ok = IsWellKnownSid(owner, WinLocalSystemSid) ||
+		  IsWellKnownSid(owner, WinBuiltinAdministratorsSid);
+	LocalFree(sd);
+	return ok;
+}
+
+// Our directories, SYSTEM's and readable by SYSTEM and administrators only.
+// One that is there but not ours (a user may create it in ProgramData
+// before uvpn is installed, keeping it as its owner, or make it a link)
+// is moved aside, not taken over: what they put in it, such as links
+// where we write profiles or the log, would stay.  False if they cannot
+// be made ours.
+bool make_dirs()
+{
+	Sd sd(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
 	for (const std::wstring &d : {data_dir(), config_dir()}) {
+		if (GetFileAttributesW(d.c_str()) != INVALID_FILE_ATTRIBUTES && !trusted_dir(d)) {
+			GUID g;
+			wchar_t gs[64];
+			CoCreateGuid(&g);
+			StringFromGUID2(g, gs, ARRAYSIZE(gs));
+			std::wstring aside = d + L".untrusted-" + gs;
+			// a junction or link moves as itself, not its target
+			if (!MoveFileExW(d.c_str(), aside.c_str(), 0)) {
+				event_log(EVENTLOG_ERROR_TYPE,
+					  L"uvpn-service: " + d +
+						  L" is not the service's and cannot be moved aside: " +
+						  util::widen(util::win_error(GetLastError())));
+				return false;
+			}
+			event_log(EVENTLOG_WARNING_TYPE, L"uvpn-service: " + d +
+								 L" was not the service's: moved to " +
+								 aside);
+		}
 		CreateDirectoryW(d.c_str(), &sd.sa);
-		SetFileSecurityW(d.c_str(), DACL_SECURITY_INFORMATION, sd.sd);
+		SetFileSecurityW(d.c_str(),
+				 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
+					 PROTECTED_DACL_SECURITY_INFORMATION,
+				 sd.sd);
+		if (!trusted_dir(d)) {
+			event_log(EVENTLOG_ERROR_TYPE, L"uvpn-service: cannot make " + d +
+							       L" the service's");
+			return false;
+		}
 	}
+	return true;
 }
 
 // ---------------------------------------------------------------------
@@ -1325,10 +1388,15 @@ DWORD WINAPI control(DWORD code, DWORD, LPVOID, LPVOID)
 	return code == SERVICE_CONTROL_INTERROGATE ? NO_ERROR : ERROR_CALL_NOT_IMPLEMENTED;
 }
 
-void run()
+// False if the service cannot run (its directories cannot be its own)
+bool run()
 {
 	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	make_dirs();
+	if (!make_dirs()) {
+		fprintf(stderr, "uvpn-service: cannot set up %ls: see the Application event log\n",
+			data_dir().c_str());
+		return false;
+	}
 	g_conn = new Conn();
 	g_conn->init();
 	std::thread server(serve);
@@ -1337,6 +1405,7 @@ void run()
 	g_conn->wake();
 	server.join();
 	g_conn->shutdown();
+	return true;
 }
 
 void WINAPI service_main(DWORD, LPWSTR *)
@@ -1346,7 +1415,8 @@ void WINAPI service_main(DWORD, LPWSTR *)
 		return;
 	report(SERVICE_START_PENDING, 5000);
 	report(SERVICE_RUNNING);
-	run();
+	if (!run())
+		g_status.dwWin32ExitCode = ERROR_ACCESS_DENIED;
 	report(SERVICE_STOPPED);
 }
 
