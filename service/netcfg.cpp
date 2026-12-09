@@ -260,7 +260,34 @@ bool NetConfig::begin(const std::wstring &guid)
 	if (DWORD err = set_mtu(SESSION_MTU))
 		log_("uvpn-service: failed: adapter MTU " + std::to_string(SESSION_MTU) + ": " +
 		     util::win_error(err));
+	if (DWORD err = no_dad())
+		log_("uvpn-service: failed: turning off duplicate address detection: " +
+		     util::win_error(err));
 	return true;
+}
+
+// No duplicate address detection on the adapter.  The tunnel is point to
+// point, so no other host can hold our address, and while Windows probes
+// (three seconds for IPv4, one for IPv6) the address is tentative and
+// carries nothing: the connection would be up but pass no traffic.
+DWORD NetConfig::no_dad()
+{
+	DWORD ret = NO_ERROR;
+	for (int v6 = 0; v6 < 2; v6++) {
+		MIB_IPINTERFACE_ROW row;
+		InitializeIpInterfaceEntry(&row);
+		row.Family = v6 ? AF_INET6 : AF_INET;
+		row.InterfaceLuid = luid_;
+		DWORD err = GetIpInterfaceEntry(&row);
+		if (err == NO_ERROR && row.DadTransmits != 0) {
+			row.DadTransmits = 0;
+			row.SitePrefixLength = 0; // must be 0 for IPv4, ignored otherwise
+			err = SetIpInterfaceEntry(&row);
+		}
+		if (err != NO_ERROR && err != ERROR_NOT_FOUND && ret == NO_ERROR)
+			ret = err; // NOT_FOUND: the family is off on the adapter
+	}
+	return ret;
 }
 
 void NetConfig::end()

@@ -83,6 +83,7 @@ private:
 	bool half_routes(int v6, const SOCKADDR_INET &gw, bool add);
 	DWORD bypass_add(const SOCKADDR_INET &remote);
 	bool route_outside(const SOCKADDR_INET &remote, MIB_IPFORWARD_ROW2 *best) const;
+	DWORD no_dad();
 	void keep_servers_out();
 	void bypass_del_all();
 	void bypass_save();
