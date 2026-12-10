@@ -19,6 +19,14 @@ of them, [lstipakov/uvpn](https://github.com/lstipakov/uvpn/tree/windows)
 alt="The uvpn window, connected to a profile with two servers: a traffic
 graph of the last minute and each peer with its addresses and DNS"></p>
 
+"Show map" draws the connection as a small solar system: this PC is the
+star, each peer a planet with its traffic along the link, its DNS domains
+as moons and its routes as satellites or a belt.
+
+<p align="center"><img src="docs/map.png" width="720"
+alt="The map: two servers as planets around this PC, traffic flowing to
+one of them, which has a belt of 58 routes and answers all DNS names"></p>
+
 ## Layout
 
 | Path | What |
