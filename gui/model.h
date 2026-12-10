@@ -31,6 +31,7 @@ struct Peer {
 	int uptime = -1;         // seconds, while up
 	bool redirect = false;   // its server carries all traffic
 	std::vector<std::string> dns, domains; // no domains: for all names
+	std::vector<std::string> routes;       // "10.20.0.0/16": routed to it
 	Rate rate;
 };
 

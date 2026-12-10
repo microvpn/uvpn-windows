@@ -75,6 +75,8 @@ Peer parse_peer(const std::string &line)
 			p.dns = split(v, ',');
 		else if (k == "domains")
 			p.domains = split(v, ',');
+		else if (k == "routes")
+			p.routes = split(v, ',');
 	}
 	return p;
 }

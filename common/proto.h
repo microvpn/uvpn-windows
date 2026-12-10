@@ -37,7 +37,8 @@
 // [retry=SECONDS: in down].  Also in up: [stats-age=MS: how long ago uvpn
 // read rx and tx, which it does every 2 s or so] [uptime=SECONDS] [redirect=1: its
 // server carries all traffic] [dns=A,A [domains=D,D]: its server's DNS
-// servers, for those domains, or with no domains for all names].  No value
+// servers, for those domains, or with no domains for all names]
+// [routes=D/P,D/P: the networks routed through the tunnel to it].  No value
 // has a space.
 //
 // uptime (top level) is how long the session has been connected, while

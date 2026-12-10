@@ -79,7 +79,7 @@ test('service', executable('uvpn-service-test',
 # The GUI's model (the status parsed, rates, peaks, the graph) and what it
 # says of it
 test('gui', executable('uvpn-gui-test',
-  'test/gui_test.cpp', 'gui/model.cpp', 'gui/format.cpp',
+  'test/gui_test.cpp', 'gui/model.cpp', 'gui/format.cpp', 'gui/map_sim.cpp',
   include_directories : [common_inc, include_directories('gui')],
   cpp_args            : win_args))
 

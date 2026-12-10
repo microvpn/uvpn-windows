@@ -25,6 +25,7 @@
 #include <memory>
 #include <thread>
 
+#include "map.h"
 #include "model.h"
 #include "proto.h"
 #include "resource.h"
@@ -71,6 +72,7 @@ NOTIFYICONDATAW g_nid;
 
 model::Model g_model;
 window::Window g_window;
+map::Window g_map;
 std::string g_tray_state = "?"; // what the tray icon shows
 std::string g_auth_seen;        // the last authentication request shown
 HWND g_auth_dlg;                // the challenge dialog, while it is open
@@ -263,6 +265,7 @@ void poll()
 		tray_update(false);
 	}
 	g_window.changed();
+	g_map.changed();
 	if (g_model.service_up)
 		auth_check();
 }
@@ -480,9 +483,9 @@ LRESULT CALLBACK app_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 					 do_async(Msg().set("cmd", "connect").set("name", name), "connecting");
 				 },
 				 [] { do_async(Msg().set("cmd", "disconnect"), "disconnecting"); }, do_add,
-				 do_remove,
-				 show_log},
+				 do_remove, show_log, [] { g_map.show(); }},
 				g_icons);
+		g_map.create(g_inst, &g_model, g_icons[5], g_icons[2]);
 		CreateWindowExW(0, LOG_CLASS, L"uvpn log", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
 				CW_USEDEFAULT, MulDiv(760, GetDpiForSystem(), 96),
 				MulDiv(480, GetDpiForSystem(), 96), nullptr, nullptr, g_inst, nullptr);

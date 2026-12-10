@@ -155,6 +155,8 @@ std::string Window::key(const Button &b)
 		return "primary";
 	case LOG:
 		return "log";
+	case MAP:
+		return "map";
 	case ADD:
 		return "add";
 	case SELECT:
@@ -444,6 +446,14 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	p.text("Show log", f.body.Get(), D2D1::RectF(lr.left, lr.top + 5, lr.right, lr.bottom),
 	       col::TEXT_DIM, hot(LOG) ? 1 : 0.75f, DWRITE_TEXT_ALIGNMENT_CENTER);
 	item(a11y::Item::BUTTON, "log", "Show log", lr);
+	// the map, at the left, as the version is at the right
+	D2D1_RECT_F mr = D2D1::RectF(M - 8, lr.top, M + 82, lr.bottom);
+	buttons_.push_back({mr, MAP, true, {}});
+	if (hot(MAP))
+		dc->FillRoundedRectangle(D2D1::RoundedRect(mr, 6, 6), p.brush(0xffffff, 0.06f));
+	p.text("Show map", f.body.Get(), D2D1::RectF(mr.left, mr.top + 5, mr.right, mr.bottom),
+	       col::TEXT_DIM, hot(MAP) ? 1 : 0.75f, DWRITE_TEXT_ALIGNMENT_CENTER);
+	item(a11y::Item::BUTTON, "map", "Show map", mr);
 
 	// where the keyboard is
 	if (focus_ring_ && GetFocus() == w_)
@@ -570,6 +580,9 @@ void Window::press(Button b)
 	switch (b.id) {
 	case LOG:
 		actions_.show_log();
+		break;
+	case MAP:
+		actions_.show_map();
 		break;
 	case PRIMARY:
 		if (m.state == "disconnected" && m.profiles.empty())

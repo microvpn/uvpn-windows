@@ -10,6 +10,7 @@
 #include <string>
 
 #include "format.h"
+#include "map_sim.h"
 #include "model.h"
 #include "proto.h"
 
@@ -204,12 +205,99 @@ void test_format()
 
 } // namespace
 
+// The map: bodies come and go with the status, settle where they rest, and
+// carry the routes and DNS the status gives
+void test_map()
+{
+	model::Model m;
+	m.update(status("connected", {"profile kind=server state=up vpn4=10.8.0.1 rx=0 tx=0 "
+				      "dns=10.8.0.53 domains=corp.example,fi.corp.example "
+				      "routes=10.20.0.0/16,10.21.0.0/16",
+				      "lab kind=mesh state=connecting",
+				      "edge kind=server state=up redirect=1 dns=10.9.0.1"}),
+		 1000);
+	CHECK(m.peers[0].routes.size() == 2 && m.peers[0].routes[1] == "10.21.0.0/16");
+	CHECK(m.peers[1].routes.empty());
+
+	map::Sim s;
+	s.update(m);
+	CHECK(s.connected && s.bodies.size() == 3);
+	CHECK(s.bodies[0].label == "work"); // the profile's own server: the profile's name
+	CHECK(!s.bodies[0].all_names && s.bodies[2].all_names && s.bodies[2].redirect);
+	uint32_t lab = s.bodies[1].id;
+	// it settles: the one up at its distance, the one carrying all traffic
+	// nearer; nothing flies off
+	for (int i = 0; i < 1200; i++)
+		s.step(1 / 60.0f, false);
+	auto dist = [&](const map::Body &b) { return hypotf(b.p.x - s.client.x, b.p.y - s.client.y); };
+	CHECK(dist(s.bodies[0]) > 200 && dist(s.bodies[0]) < 330);
+	CHECK(dist(s.bodies[2]) < dist(s.bodies[0]));
+	CHECK(s.bodies[0].alpha > 0.95f);
+	// what is under the mouse
+	CHECK(s.pick(s.client).what == map::Sim::What::client);
+	CHECK(s.pick(s.bodies[0].p).what == map::Sim::What::body && s.pick(s.bodies[0].p).id == s.bodies[0].id);
+	CHECK(s.pick({5000, 5000}).what == map::Sim::What::none);
+	// held, it stays where the mouse is; let go, it comes back
+	map::Vec far = {900, 900};
+	s.hold(s.bodies[0].id, far);
+	s.step(0.1f, false);
+	CHECK(s.bodies[0].p.x == 900 && s.bodies[0].p.y == 900);
+	s.release(s.bodies[0].id, {});
+	for (int i = 0; i < 1200; i++)
+		s.step(1 / 60.0f, false);
+	CHECK(dist(s.bodies[0]) < 330);
+
+	// traffic: particles, as many as the rate calls for, and no more than the cap
+	m.update(status("connected", {"profile kind=server state=up rx=0 tx=0",
+				      "lab kind=mesh state=up rx=0 tx=0"}),
+		 2000);
+	m.update(status("connected", {"profile kind=server state=up rx=50000000 tx=1000000",
+				      "lab kind=mesh state=up rx=0 tx=0"}),
+		 3000);
+	s.update(m);
+	for (int i = 0; i < 120; i++)
+		s.step(1 / 60.0f, true);
+	CHECK(!s.particles.empty() && s.particles.size() <= map::Sim::MAX_PARTICLES);
+	bool from_lab = false;
+	for (auto &q : s.particles)
+		from_lab |= q.body == lab;
+	CHECK(!from_lab); // no traffic, no sparks
+	// edge left the status: it fades and goes
+	for (int i = 0; i < 600; i++)
+		s.step(1 / 60.0f, true);
+	CHECK(s.bodies.size() == 2);
+
+	// a belt past a few routes, and it can be pointed at
+	std::string many = "profile kind=server state=up routes=";
+	for (int i = 0; i < 12; i++)
+		many += (i ? "," : "") + std::string("10.100.") + std::to_string(i) + ".0/24";
+	m.update(status("connected", {many}), 4000);
+	s.update(m);
+	for (int i = 0; i < 600; i++)
+		s.step(1 / 60.0f, false);
+	const map::Body &b = s.bodies[0];
+	float R = s.orbits(b).routes;
+	CHECK(b.peer.routes.size() == 12);
+	// on the belt's long axis, tilted as drawn
+	map::Vec on = {b.p.x + cosf(0.45f) * R, b.p.y + sinf(0.45f) * R};
+	CHECK(s.pick(on).what == map::Sim::What::belt);
+
+	// disconnected: everything goes
+	m.update(status("disconnected", {}), 5000);
+	s.update(m);
+	CHECK(!s.connected);
+	for (int i = 0; i < 900; i++)
+		s.step(1 / 60.0f, true);
+	CHECK(s.bodies.empty() && s.particles.empty());
+}
+
 int main()
 {
 	test_parse();
 	test_rates();
 	test_stats_age();
 	test_format();
+	test_map();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

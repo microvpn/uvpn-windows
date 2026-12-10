@@ -130,6 +130,13 @@ void Session::peer_extras_locked(const Peer &p, std::string &v, uint64_t now) co
 		if (!d->domains.empty())
 			v += " domains=" + join(d->domains);
 	}
+	std::vector<std::string> routes;
+	for (const std::string *a : {&p.vpn4, &p.vpn6})
+		if (!a->empty())
+			for (auto &r : net_.routes_via(*a))
+				routes.push_back(r);
+	if (!routes.empty())
+		v += " routes=" + join(routes);
 }
 
 Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)

@@ -29,6 +29,7 @@ struct Actions {
 	std::function<void()> add_profile;
 	std::function<void(const std::string &profile)> remove_profile;
 	std::function<void()> show_log;
+	std::function<void()> show_map;
 };
 
 // Also what a screen reader sees of it (a11y.h); Tab moves between what
@@ -52,7 +53,7 @@ public:
 	void invoke(const std::string &key) override;
 
 private:
-	enum { PRIMARY, LOG, SELECT, REMOVE, ADD };
+	enum { PRIMARY, LOG, SELECT, REMOVE, ADD, MAP };
 	struct Button {
 		D2D1_RECT_F r;
 		int id;

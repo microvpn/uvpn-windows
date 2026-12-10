@@ -91,6 +91,10 @@ public:
 		return it == dns_.end() ? nullptr : &it->second;
 	}
 	bool dns_blocked() const { return wfp_.is_on(); }
+	// The routes added via @vpn, a peer's VPN address (uvpn routes what a
+	// server pushes via the server's), as "dst/prefix", in the order added.
+	// The host route to the address itself has no gateway: not among them.
+	std::vector<std::string> routes_via(const std::string &vpn) const;
 
 private:
 	struct Route {

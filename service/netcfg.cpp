@@ -443,6 +443,23 @@ void NetConfig::keep_servers_out()
 	}
 }
 
+std::vector<std::string> NetConfig::routes_via(const std::string &vpn) const
+{
+	std::vector<std::string> v;
+	SOCKADDR_INET gw = {};
+	if (InetPtonA(AF_INET, vpn.c_str(), &gw.Ipv4.sin_addr) == 1)
+		gw.si_family = AF_INET;
+	else if (InetPtonA(AF_INET6, vpn.c_str(), &gw.Ipv6.sin6_addr) == 1)
+		gw.si_family = AF_INET6;
+	else
+		return v;
+	for (auto &r : routes_)
+		if (same_addr(r.row.NextHop, gw))
+			v.push_back(addr_str(r.row.DestinationPrefix.Prefix) + "/" +
+				    std::to_string(r.row.DestinationPrefix.PrefixLength));
+	return v;
+}
+
 bool NetConfig::has_route(const SOCKADDR_INET &dst, int prefix) const
 {
 	for (auto &r : routes_)
