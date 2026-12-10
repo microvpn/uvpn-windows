@@ -416,12 +416,15 @@ DWORD NetConfig::route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_
 
 void NetConfig::server_seen(const SOCKADDR_INET &a)
 {
+	bool known = false;
 	for (auto &s : servers_)
-		if (same_addr(s, a))
-			return;
-	if (servers_.size() >= 64)
+		known |= same_addr(s, a);
+	if (!known && servers_.size() >= 64)
 		return;
-	servers_.push_back(a);
+	if (!known)
+		servers_.push_back(a);
+	// again for one seen before: it is reconnecting, maybe from another
+	// network, and its host route may have to follow
 	keep_servers_out();
 }
 
@@ -567,6 +570,14 @@ bool NetConfig::route_outside(const SOCKADDR_INET &remote, MIB_IPFORWARD_ROW2 *b
 		if (r.InterfaceLuid.Value == luid_.Value || r.Loopback ||
 		    !covers(r.DestinationPrefix.Prefix, r.DestinationPrefix.PrefixLength, remote))
 			continue;
+		// nor one of our own host routes: what it is to be checked against
+		bool ours = false;
+		for (auto &b : bypass_)
+			ours |= b.InterfaceLuid.Value == r.InterfaceLuid.Value &&
+				b.DestinationPrefix.PrefixLength == r.DestinationPrefix.PrefixLength &&
+				same_addr(b.DestinationPrefix.Prefix, r.DestinationPrefix.Prefix);
+		if (ours)
+			continue;
 		MIB_IPINTERFACE_ROW ifr;
 		InitializeIpInterfaceEntry(&ifr);
 		ifr.Family = remote.si_family;
@@ -586,14 +597,27 @@ bool NetConfig::route_outside(const SOCKADDR_INET &remote, MIB_IPFORWARD_ROW2 *b
 	return found;
 }
 
-// A host route to @remote via the path it has outside the tunnel.
+// A host route to @remote via the path it has outside the tunnel.  One made
+// before is made again if that path has changed since (another network:
+// its gateway may be gone, and the tunnel would then carry its own packets).
 DWORD NetConfig::bypass_add(const SOCKADDR_INET &remote)
 {
-	for (auto &b : bypass_)
-		if (same_addr(b.DestinationPrefix.Prefix, remote))
-			return NO_ERROR; // done already
 	MIB_IPFORWARD_ROW2 best;
-	if (!route_outside(remote, &best)) {
+	bool have_best = route_outside(remote, &best);
+	for (auto it = bypass_.begin(); it != bypass_.end(); ++it) {
+		if (!same_addr(it->DestinationPrefix.Prefix, remote))
+			continue;
+		if (!have_best || (it->InterfaceLuid.Value == best.InterfaceLuid.Value &&
+				   same_addr(it->NextHop, best.NextHop)))
+			return NO_ERROR; // as it should be (or nothing better)
+		log_("uvpn-service: the way to server " + addr_str(remote) + " has changed (via " +
+		     addr_str(it->NextHop) + " before)");
+		DeleteIpForwardEntry2(&*it);
+		bypass_.erase(it);
+		bypass_save();
+		break;
+	}
+	if (!have_best) {
 		log_("uvpn-service: no route to server " + addr_str(remote) +
 		     " outside the tunnel");
 		return ERROR_NETWORK_UNREACHABLE;
