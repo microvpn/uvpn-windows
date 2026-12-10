@@ -10,5 +10,7 @@
 
 class Session;
 
-// Serve clients, one thread each, until @quit is set.
-void serve(HANDLE quit, Session &session);
+// Serve clients, one thread each, until @quit is set.  False if the pipe
+// is someone else's (made before the service's first instance): the GUI
+// must not be served by it, nor the service run on without one.
+bool serve(HANDLE quit, Session &session);

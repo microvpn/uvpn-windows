@@ -81,11 +81,22 @@ bool run()
 	// never destroyed: detached threads may use it until the process ends
 	Session *session = new Session();
 	session->init();
-	std::thread server(serve, g_quit, std::ref(*session));
+	bool served = true;
+	std::thread server([&] {
+		served = serve(g_quit, *session);
+		if (!served)
+			SetEvent(g_quit);
+	});
 	WaitForSingleObject(g_quit, INFINITE);
 	session->stop_waiting();
 	server.join();
 	session->shutdown();
+	if (!served) {
+		event_log(EVENTLOG_ERROR_TYPE,
+			  std::wstring(L"uvpn-service: ") + proto::PIPE_NAME +
+				  L" was made by another program before the service: stopping");
+		return false;
+	}
 	return true;
 }
 

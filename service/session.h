@@ -116,6 +116,8 @@ private:
 	std::deque<std::pair<uint64_t, std::string>> log_;
 	uint64_t next_seq_ = 1, epoch_ = 0;
 	std::ofstream file_;
+	uint64_t file_bytes_ = 0; // written to file_ since it was last started
+	unsigned refused_ = 0;    // uvpn's requests refused this session
 	// called with mu_ held, as are all of net_'s methods
 	NetConfig net_{[this](const std::string &l) { append_locked(l); }};
 };

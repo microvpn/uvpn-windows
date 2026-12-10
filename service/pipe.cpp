@@ -143,7 +143,7 @@ void serve_client(HANDLE pipe, Session &session)
 
 } // namespace
 
-void serve(HANDLE quit, Session &session)
+bool serve(HANDLE quit, Session &session)
 {
 	Sd sd(SDDL_PIPE);
 	bool first = true;
@@ -161,10 +161,12 @@ void serve(HANDLE quit, Session &session)
 		if (pipe == INVALID_HANDLE_VALUE) {
 			fprintf(stderr, "uvpn-service: cannot create %ls: %s\n", proto::PIPE_NAME,
 				util::win_error(GetLastError()).c_str());
-			if (first)
-				return;
+			if (first) {
+				CloseHandle(ov.hEvent);
+				return false;
+			}
 			if (WaitForSingleObject(quit, 1000) == WAIT_OBJECT_0)
-				return;
+				break;
 			continue;
 		}
 		first = false;
@@ -193,4 +195,5 @@ void serve(HANDLE quit, Session &session)
 		std::thread(serve_client, pipe, std::ref(session)).detach();
 	}
 	CloseHandle(ov.hEvent);
+	return true;
 }

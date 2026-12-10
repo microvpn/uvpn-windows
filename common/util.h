@@ -7,6 +7,7 @@
 #pragma once
 
 #include <windows.h>
+#include <aclapi.h>
 
 #include <string>
 
@@ -59,20 +60,62 @@ inline std::wstring exe_dir()
 	return p.substr(0, p.find_last_of(L'\\') + 1);
 }
 
+// Is @pipe's server the service?  Its owner is then SYSTEM (or, for
+// --console, Administrators): a pipe another user made while the service
+// was stopped is that user's, and is not told anything.
+inline bool pipe_is_service(HANDLE pipe)
+{
+	PSID owner = nullptr;
+	PSECURITY_DESCRIPTOR sd = nullptr;
+	if (GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr,
+			    nullptr, nullptr, &sd) != ERROR_SUCCESS)
+		return false;
+	bool ok = owner && (IsWellKnownSid(owner, WinLocalSystemSid) ||
+			    IsWellKnownSid(owner, WinBuiltinAdministratorsSid));
+	LocalFree(sd);
+	return ok;
+}
+
 // Send one request to uvpn-service and return its reply; a transport
-// failure comes back as an ok=0 reply.
+// failure comes back as an ok=0 reply.  The server may identify us but
+// not act as us (SECURITY_IDENTIFICATION), and gets nothing before it is
+// known to be the service.
 inline proto::Msg call(const proto::Msg &req, DWORD timeout_ms = 2000)
 {
-	std::string out = req.encode();
-	std::string in(proto::MAX_MSG, '\0');
-	DWORD n = 0;
-	if (!CallNamedPipeW(proto::PIPE_NAME, out.data(), (DWORD)out.size(), in.data(),
-			    (DWORD)in.size(), &n, timeout_ms)) {
+	// what the pipe's DACL gives interactive users: not FILE_CREATE_PIPE_INSTANCE
+	constexpr DWORD ACCESS = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
+				 FILE_WRITE_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE;
+	ULONGLONG until = GetTickCount64() + timeout_ms;
+	HANDLE pipe;
+	for (;;) {
+		pipe = CreateFileW(proto::PIPE_NAME, ACCESS, 0, nullptr, OPEN_EXISTING,
+				   SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+		if (pipe != INVALID_HANDLE_VALUE)
+			break;
 		DWORD e = GetLastError();
+		ULONGLONG now = GetTickCount64();
+		if (e == ERROR_PIPE_BUSY && now < until &&
+		    WaitNamedPipeW(proto::PIPE_NAME, (DWORD)(until - now)))
+			continue;
 		if (e == ERROR_FILE_NOT_FOUND)
 			return proto::error("uvpn service is not running");
 		return proto::error("cannot reach uvpn service: " + win_error(e));
 	}
+	if (!pipe_is_service(pipe)) {
+		CloseHandle(pipe);
+		return proto::error("uvpn service's pipe is not the service's: not using it");
+	}
+	DWORD mode = PIPE_READMODE_MESSAGE;
+	std::string out = req.encode();
+	std::string in(proto::MAX_MSG, '\0');
+	DWORD n = 0;
+	BOOL ok = SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) &&
+		  TransactNamedPipe(pipe, out.data(), (DWORD)out.size(), in.data(), (DWORD)in.size(),
+				    &n, nullptr);
+	DWORD e = GetLastError();
+	CloseHandle(pipe);
+	if (!ok)
+		return proto::error("cannot reach uvpn service: " + win_error(e));
 	in.resize(n);
 	return proto::Msg::decode(in);
 }

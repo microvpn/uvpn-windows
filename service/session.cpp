@@ -20,6 +20,9 @@ using proto::Msg;
 namespace {
 
 constexpr size_t LOG_LINES = 5000;
+constexpr uint64_t LOG_FILE_MAX = 8 << 20; // a session's log: two files at most this size
+constexpr size_t MAX_LINE = 4096;            // of uvpn's output; the rest is cut
+constexpr unsigned MAX_REFUSALS_LOGGED = 100; // a session's refused requests
 constexpr size_t LOG_REPLY = 256 * 1024;
 constexpr DWORD LOG_WAIT_MAX_MS = 10000;
 constexpr size_t MAX_PEERS = 64; // shown in the status
@@ -209,6 +212,9 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	peers_full_ = false;
 	file_.close();
 	file_.open(log_path(), std::ios::out | std::ios::trunc | std::ios::binary);
+	file_bytes_ = 0;
+	refused_ = 0;
+	DeleteFileW((log_path() + L".1").c_str()); // the last session's older half
 	append_locked("uvpn-service: connecting " + profile);
 	append_locked("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
 		      " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
@@ -316,8 +322,17 @@ void Session::append_locked(const std::string &line)
 	while (log_.size() > LOG_LINES)
 		log_.pop_front();
 	if (file_.is_open()) {
+		// at most two files of LOG_FILE_MAX: uvpn.log and, before it, uvpn.log.1
+		if (file_bytes_ > LOG_FILE_MAX) {
+			file_.close();
+			MoveFileExW(log_path().c_str(), (log_path() + L".1").c_str(),
+				    MOVEFILE_REPLACE_EXISTING);
+			file_.open(log_path(), std::ios::out | std::ios::trunc | std::ios::binary);
+			file_bytes_ = 0;
+		}
 		file_ << stamped << "\n";
 		file_.flush();
+		file_bytes_ += stamped.size() + 1;
 	}
 	cv_.notify_all();
 }
@@ -523,9 +538,11 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 			break;
 		Msg req = Msg::decode(std::string(buf.data(), n));
 		Msg reply = helper.handle(req);
-		if (reply.get("status") != "ok")
-			append_locked("uvpn-service: refused " + req.get("op") + ": " +
-				      reply.get("message"));
+		if (reply.get("status") != "ok" && ++refused_ <= MAX_REFUSALS_LOGGED)
+			append_locked("uvpn-service: refused " + req.get("op").substr(0, 32) + ": " +
+				      reply.get("message").substr(0, 200) +
+				      (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)"
+								       : ""));
 		send_locked(reply.encode());
 	}
 
@@ -553,13 +570,27 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 	std::string pending;
 	char buf[4096];
 	DWORD n;
+	bool cutting = false; // dropping the rest of a line too long
 	while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) {
 		pending.append(buf, n);
 		size_t nl;
 		std::lock_guard<std::mutex> l(mu_);
-		while ((nl = pending.find('\n')) != std::string::npos) {
-			std::string line = pending.substr(0, nl);
-			pending.erase(0, nl + 1);
+		for (;;) {
+			nl = pending.find('\n');
+			if (nl == std::string::npos && pending.size() <= MAX_LINE)
+				break;
+			std::string line;
+			if (nl == std::string::npos || nl > MAX_LINE) {
+				line = pending.substr(0, MAX_LINE) + " [cut]";
+				pending.erase(0, nl == std::string::npos ? pending.size() : nl + 1);
+			} else {
+				line = pending.substr(0, nl);
+				pending.erase(0, nl + 1);
+			}
+			bool rest = cutting;
+			cutting = nl == std::string::npos;
+			if (rest)
+				continue; // the end of a line already cut
 			if (!line.empty() && line.back() == '\r')
 				line.pop_back();
 			if (epoch_ != epoch)
@@ -570,7 +601,10 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 					      std::to_string(GetTickCount64() - started_) +
 					      " ms after it was let run");
 			}
-			append_locked(line); // for people only: no events in it
+			// for people only: no events in it.  Not to pass for ours either.
+			if (line.rfind("uvpn-service:", 0) == 0)
+				line = "uvpn: " + line;
+			append_locked(line);
 		}
 	}
 	CloseHandle(rd);
@@ -578,7 +612,7 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 	std::lock_guard<std::mutex> l(mu_);
 	if (epoch_ != epoch)
 		return;
-	if (!pending.empty())
+	if (!pending.empty() && !cutting)
 		append_locked(pending);
 	out_done_ = epoch;
 	cv_.notify_all();

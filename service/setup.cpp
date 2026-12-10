@@ -274,6 +274,9 @@ bool install_service()
 	SC_ACTION restart[2] = {{SC_ACTION_RESTART, 5000}, {SC_ACTION_RESTART, 30000}};
 	SERVICE_FAILURE_ACTIONSW fa = {86400, nullptr, nullptr, 2, restart};
 	ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS, &fa);
+	// a stop with an error is restarted too: the GUI's pipe taken by another program
+	SERVICE_FAILURE_ACTIONS_FLAG non_crash = {TRUE};
+	ChangeServiceConfig2W(svc, SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, &non_crash);
 	SERVICE_SID_INFO sid = {SERVICE_SID_TYPE_UNRESTRICTED};
 	ChangeServiceConfig2W(svc, SERVICE_CONFIG_SERVICE_SID_INFO, &sid);
 
