@@ -2,6 +2,9 @@
 // Unit tests for uvpn-service: what it takes from uvpn (Helper, which
 // assumes uvpn is compromised), from users (profiles and their names), and
 // the message format both use.  Run by "meson test".
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>

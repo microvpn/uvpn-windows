@@ -7,6 +7,9 @@
 # FULL=1 instead it pushes redirect-gateway and NATs the client to the
 # internet.  It powers off (and so terminates) after 90 minutes whatever
 # happens to the run.
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 X=@X@
 N=@N@
 FULL=@FULL@

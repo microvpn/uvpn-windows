@@ -5,6 +5,9 @@
 # current Ubuntu 26.04 arm64 image runs image-setup.sh and powers off,
 # and its disk becomes an AMI tagged Project=uvpn-e2e, e2e-image=server.
 # up.sh uses the newest such image; this deregisters the older ones.
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)

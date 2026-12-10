@@ -7,6 +7,9 @@
 // would need it, and such a server cannot carry a full tunnel: the block
 // would cut it.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // The filters live in a dynamic WFP session: closing it, or the service
 // process ending for any reason, removes them, so nothing is left to clean
 // up after a crash.

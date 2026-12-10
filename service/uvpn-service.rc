@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 #define FILE_DESC "uvpn service"
 #define ORIG_NAME "uvpn-service.exe"
 #include "version.rc"

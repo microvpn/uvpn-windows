@@ -3,6 +3,9 @@
 // premultiplied-alpha swap chain shown through DirectComposition, so what
 // is left transparent shows the backdrop.  The windows' contents (tray
 // flyout, main window) draw on one of these; it knows nothing of uvpn.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

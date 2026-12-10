@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: addresses, routes, redirect-gateway, DNS (NRPT) and
 // the DNS block for a uvpn session; see netcfg.h.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>

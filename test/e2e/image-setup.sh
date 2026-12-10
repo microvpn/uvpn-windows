@@ -6,6 +6,9 @@
 # services that server.sh, the per-run user data, configures and starts.
 # Nothing that runs at boot is left to compete with the tests on a
 # t4g.nano: no snapd, no apt timers.
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 set -eux
 exec > >(tee /dev/console) 2>&1
 export DEBIAN_FRONTEND=noninteractive

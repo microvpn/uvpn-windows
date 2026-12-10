@@ -8,6 +8,9 @@
 # Everything it makes is tagged Project=uvpn-e2e and e2e-run=$E2E_RUN;
 # down.sh removes it.
 #
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
+#
 # usage: up.sh OUT        (AWS credentials in the environment)
 set -euo pipefail
 

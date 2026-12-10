@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # Minimal authoritative DNS for a test: answers A/AAAA for the given names, NXDOMAIN
 # for other names in the zone, REFUSED outside it.  usage: tinydns.py BIND_V4 BIND_V6 ZONE NAME=V4,V6 ...
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 import socket, struct, sys, threading, ipaddress, os, traceback
 bind4, bind6, zone = sys.argv[1], sys.argv[2], sys.argv[3].lower().rstrip('.')
 recs = {}

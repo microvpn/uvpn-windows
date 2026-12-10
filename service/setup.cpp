@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: install and uninstall.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // --install puts the ovpn-dco driver package in the driver store, creates
 // one root-enumerated ovpn-dco adapter of our own (as devcon install or
 // OpenVPN's tapctl would) and registers and starts the service.  The

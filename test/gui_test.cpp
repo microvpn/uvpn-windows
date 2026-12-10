@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // Unit tests for the GUI's model (gui/model.h): parsing the status, and the
 // rates, peaks and graph it derives from polls.  Run by "meson test".
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <cmath>
 #include <cstdio>

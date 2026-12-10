@@ -2,6 +2,9 @@
 // uvpn-service: what the helper (helper.cpp) may do to the system for a
 // uvpn session, behind an interface: NetConfig (netcfg.cpp) does it, a test
 // can stand in for it.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

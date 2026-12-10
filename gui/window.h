@@ -3,6 +3,9 @@
 // it, the traffic, the peers; while disconnected, the profiles to pick from,
 // add and remove; the log behind "Show log".  Drawn on Mica (canvas.h); a fixed width, the
 // height of what it shows unless the user sets one.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

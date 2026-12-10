@@ -4,6 +4,9 @@
 // DNS (NRPT).  helper.cpp drives it from uvpn's requests (docs/PRIVSEP.md
 // in uvpn); everything is undone by end().
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // redirect_on() adds a host route to each server through the path it has
 // now (so the tunnel does not carry itself), then 0.0.0.0/1 + 128.0.0.0/1
 // (::/1 + 8000::/1) on the adapter via the server's VPN address.  A pushed

@@ -5,6 +5,9 @@
 # --sweep, instead remove what any run left behind: instances tagged
 # Project=uvpn-e2e started over two hours ago, and their groups once unused.
 # The servers also power themselves off after 90 minutes (server.sh).
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 set -uo pipefail
 
 REGION=${AWS_REGION:-eu-west-1}

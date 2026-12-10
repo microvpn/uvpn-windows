@@ -2,6 +2,9 @@
 // uvpn-windows: the pipe protocol between uvpn-service and its clients
 // (uvpn-gui, uvpn-service --ctl).
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // One message-mode named pipe, \\.\pipe\uvpn.  A client sends one request
 // message and reads one reply message (CallNamedPipe), so the pipe does the
 // framing.  A message is UTF-8: "key=value" lines, then optionally an empty

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: its files and the profiles (profiles.h).
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <windows.h>
 #include <aclapi.h>

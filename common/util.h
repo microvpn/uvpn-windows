@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-windows: small helpers shared by the service and the GUI.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

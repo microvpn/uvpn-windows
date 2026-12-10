@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the helper end of uvpn's channel; see helper.h.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <winsock2.h>
 #include <ws2tcpip.h>

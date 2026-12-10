@@ -3,6 +3,9 @@
 // session, its peers, and what follows from polling them: rates, peaks
 // and a minute of traffic for the graph.  No windows here: the unit tests
 // drive it with made-up statuses and clocks.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

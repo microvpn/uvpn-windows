@@ -2,6 +2,9 @@
 // The pieces the tray flyout and the main window are drawn from, on a
 // canvas::Canvas, in DIPs: text and cards, the connection orb, the traffic
 // graph, the list of peers.  What they say comes from format.h.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

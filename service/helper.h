@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the helper end of uvpn's channel (docs/PRIVSEP.md in uvpn).
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // uvpn runs without privileges and asks over the channel for what needs
 // them.  Helper checks each request (uvpn is assumed to be compromised) and
 // carries it out with NetConfig.  It never acts on anything but the

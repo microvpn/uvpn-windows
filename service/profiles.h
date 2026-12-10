@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: where it keeps its files, and the profiles (uvpn configs)
 // in %ProgramData%\uvpn\config.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

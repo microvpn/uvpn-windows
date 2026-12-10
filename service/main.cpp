@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the Windows service that runs uvpn.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 //   uvpn-service                  run as the service (started by the SCM)
 //   uvpn-service --console        run in the foreground (debugging)
 //   uvpn-service --install        driver, adapter, service (admin)

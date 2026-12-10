@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the session (session.h).
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include "session.h"
 

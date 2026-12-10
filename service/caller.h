@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: who is asking, on the GUI's pipe.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // Any interactive user may connect a profile.  Adding and removing
 // profiles is for managers: administrators and Network Configuration
 // Operators (S-1-5-32-556, the same SID on every Windows), counted with

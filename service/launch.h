@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: starting uvpn without privileges.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // uvpn runs with a restricted token (no privileges, SYSTEM and
 // Administrators for deny only, low integrity) on a desktop of its own, in
 // a job of its own.  It inherits only its channel to the service, the

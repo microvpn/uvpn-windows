@@ -4,6 +4,9 @@
 // each a button, a text or a list item with its name and where it is.
 // Items are known by a key that stays the same from one draw to the next
 // ("primary", "select:work"), so the provider holds keys, not items.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

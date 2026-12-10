@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // The version resource of an executable: include it from its .rc after
 // defining FILE_DESC and ORIG_NAME.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 #include <winver.h>
 #include "version.h"
 

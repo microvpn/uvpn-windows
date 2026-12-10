@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the session, at most one uvpn at a time.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 // connect() starts uvpn (launch.cpp) and three threads that last as long
 // as it: the reader takes its output into the log, the channel thread
 // serves its requests (helper.cpp), and the watcher waits for it to exit

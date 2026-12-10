@@ -4,6 +4,9 @@
 # the logo, a diamond outline in the state's colour around a diamond, as
 # the GUI's orb, at 16 to 256 px.  Standard library only; run it again
 # after changing a colour (keep them as gui/canvas.h has them).
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 
 import os
 import struct

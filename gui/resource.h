@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 #pragma once
 
 // the program's own icon, the logo, for its shortcut and so its taskbar

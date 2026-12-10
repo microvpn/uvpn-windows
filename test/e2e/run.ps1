@@ -5,6 +5,9 @@
 # serverC full tunnel, all in one profile, and A and B alone.  Each test
 # checks what it is about and that the session leaves nothing behind.  Exit code 1 if any
 # test failed.
+#
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 param([Parameter(Mandatory)][string]$Dir)
 
 $ErrorActionPreference = 'Stop'

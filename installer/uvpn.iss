@@ -1,6 +1,9 @@
 ; SPDX-License-Identifier: MPL-2.0
 ; uvpn-windows installer (Inno Setup 6).
 ;
+; Copyright (C) 2026 OpenVPN Inc.
+; Author: Lev Stipakov <lev@lestisoftware.fi>
+;
 ;   iscc /DAppVersion=0.1.3 /DBuildDir=..\build installer\uvpn.iss
 ;
 ; (/DSignTool for a signed release: see SignTool below.)

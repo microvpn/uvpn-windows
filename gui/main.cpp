@@ -4,6 +4,9 @@
 // removes profiles and reads the log.  Everything goes through uvpn-service
 // (see common/proto.h); the GUI needs no privileges.
 //
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+//
 //   uvpn-gui          open the window
 //   uvpn-gui --tray   start in the tray (autostart)
 //

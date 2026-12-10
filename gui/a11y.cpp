@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include "a11y.h"
 

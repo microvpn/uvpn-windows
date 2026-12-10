@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // What the GUI says about the model, as text (UTF-8), and in which order:
 // no windows here, so another platform's GUI can share it.
+//
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #pragma once
 

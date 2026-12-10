@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
 
 project('uvpn-windows', 'c', 'cpp',
   version         : '0.1.5',
