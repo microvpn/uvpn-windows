@@ -113,7 +113,9 @@ public:
 	// IRawElementProviderSimple
 	HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions *o) override
 	{
-		*o = ProviderOptions_ServerSideProvider;
+		// UIA calls us on the window's thread (COM, STA: wWinMain), not its own
+		*o = (ProviderOptions)(ProviderOptions_ServerSideProvider |
+				       ProviderOptions_UseComThreading);
 		return S_OK;
 	}
 	HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID, IUnknown **p) override
@@ -210,7 +212,9 @@ public:
 	// IRawElementProviderSimple
 	HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions *o) override
 	{
-		*o = ProviderOptions_ServerSideProvider;
+		// UIA calls us on the window's thread (COM, STA: wWinMain), not its own
+		*o = (ProviderOptions)(ProviderOptions_ServerSideProvider |
+				       ProviderOptions_UseComThreading);
 		return S_OK;
 	}
 	HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID id, IUnknown **p) override

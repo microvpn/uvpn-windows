@@ -31,7 +31,92 @@ int to_int(const std::string &s)
 	return s.empty() ? -1 : (int)strtol(s.c_str(), nullptr, 10);
 }
 
+// Characters that change how the text around them looks: the
+// bidirectional controls, which can make "evil.com/x.example" read as
+// another host, and the zero-width ones
+bool invisible(uint32_t c)
+{
+	return c == 0x061c || (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) ||
+	       (c >= 0x2060 && c <= 0x2069) || c == 0xfeff;
+}
+
+// The next code point of UTF-8 @s at @i (advanced), or 0xfffd for a
+// byte that does not start a whole, shortest one
+uint32_t next_cp(const std::string &s, size_t &i)
+{
+	unsigned char b = (unsigned char)s[i++];
+	if (b < 0x80)
+		return b;
+	int n;
+	if (b >= 0xc2 && b < 0xe0)
+		n = 1;
+	else if (b >= 0xe0 && b < 0xf0)
+		n = 2;
+	else if (b >= 0xf0 && b < 0xf5)
+		n = 3;
+	else
+		return 0xfffd;
+	uint32_t c = b & (0x3f >> n);
+	for (int k = 0; k < n; k++) {
+		if (i >= s.size() || ((unsigned char)s[i] & 0xc0) != 0x80)
+			return 0xfffd;
+		c = (c << 6) | ((unsigned char)s[i++] & 0x3f);
+	}
+	if ((n == 2 && (c < 0x800 || (c >= 0xd800 && c < 0xe000))) ||
+	    (n == 3 && (c < 0x10000 || c > 0x10ffff)))
+		return 0xfffd;
+	return c;
+}
+
+void put_cp(std::string &o, uint32_t c)
+{
+	if (c < 0x80) {
+		o += (char)c;
+	} else if (c < 0x800) {
+		o += (char)(0xc0 | (c >> 6));
+		o += (char)(0x80 | (c & 0x3f));
+	} else if (c < 0x10000) {
+		o += (char)(0xe0 | (c >> 12));
+		o += (char)(0x80 | ((c >> 6) & 0x3f));
+		o += (char)(0x80 | (c & 0x3f));
+	} else {
+		o += (char)(0xf0 | (c >> 18));
+		o += (char)(0x80 | ((c >> 12) & 0x3f));
+		o += (char)(0x80 | ((c >> 6) & 0x3f));
+		o += (char)(0x80 | (c & 0x3f));
+	}
+}
+
+std::vector<std::string> clean_all(std::vector<std::string> v, size_t max_each)
+{
+	if (v.size() > MAX_ITEMS)
+		v.resize(MAX_ITEMS);
+	for (auto &s : v)
+		s = clean(s, max_each);
+	return v;
+}
+
 } // namespace
+
+std::string clean(const std::string &s, size_t max, bool lines)
+{
+	std::string o;
+	size_t n = 0, i = 0;
+	while (i < s.size()) {
+		uint32_t c = next_cp(s, i);
+		if (c == '\t')
+			c = ' ';
+		if ((c < 0x20 && !(lines && c == '\n')) || (c >= 0x7f && c < 0xa0) || invisible(c))
+			continue;
+		if (n == max) {
+			o += "\xe2\x80\xa6"; // …
+			break;
+		}
+		put_cp(o, c);
+		n++;
+	}
+	return o;
+}
 
 Peer parse_peer(const std::string &line)
 {
@@ -39,26 +124,26 @@ Peer parse_peer(const std::string &line)
 	std::vector<std::string> f = split(line, ' ');
 	if (f.empty())
 		return p;
-	p.name = f[0];
+	p.name = clean(f[0], 64);
 	for (size_t i = 1; i < f.size(); i++) {
 		size_t eq = f[i].find('=');
 		if (eq == std::string::npos)
 			continue;
 		std::string k = f[i].substr(0, eq), v = f[i].substr(eq + 1);
 		if (k == "kind")
-			p.kind = v;
+			p.kind = clean(v, 16);
 		else if (k == "state")
-			p.state = v;
+			p.state = clean(v, 16);
 		else if (k == "remote")
-			p.remote = v;
+			p.remote = clean(v, 256);
 		else if (k == "proto")
-			p.proto = v;
+			p.proto = clean(v, 16);
 		else if (k == "addr")
-			p.addr = v;
+			p.addr = clean(v, 64);
 		else if (k == "vpn4")
-			p.vpn4 = v;
+			p.vpn4 = clean(v, 64);
 		else if (k == "vpn6")
-			p.vpn6 = v;
+			p.vpn6 = clean(v, 64);
 		else if (k == "rx")
 			p.rx = strtoull(v.c_str(), nullptr, 10);
 		else if (k == "tx")
@@ -72,11 +157,11 @@ Peer parse_peer(const std::string &line)
 		else if (k == "redirect")
 			p.redirect = v == "1";
 		else if (k == "dns")
-			p.dns = split(v, ',');
+			p.dns = clean_all(split(v, ','), 64);
 		else if (k == "domains")
-			p.domains = split(v, ',');
+			p.domains = clean_all(split(v, ','), 253);
 		else if (k == "routes")
-			p.routes = split(v, ',');
+			p.routes = clean_all(split(v, ','), 64);
 	}
 	return p;
 }
@@ -101,7 +186,7 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 
 	service_up = st.ok();
 	if (!service_up) {
-		error = st.get("error");
+		error = clean(st.get("error"), 512, true);
 		state = "disconnected";
 		active.clear();
 		uptime = -1;
@@ -125,10 +210,10 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 		auth_challenge.clear();
 		auth_echo = false;
 	} else {
-		auth_name = st.get("auth-name");
-		auth_peer = st.get("auth-peer");
-		auth_url = st.get("auth-url");
-		auth_challenge = st.get("auth-challenge");
+		auth_name = clean(st.get("auth-name"), 64);
+		auth_peer = clean(st.get("auth-peer"), 64);
+		auth_url = clean(st.get("auth-url"), 2048);
+		auth_challenge = clean(st.get("auth-challenge"), 1024, true);
 		auth_echo = st.get("auth-echo") == "1";
 	}
 

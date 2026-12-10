@@ -289,6 +289,38 @@ void test_map()
 	for (int i = 0; i < 900; i++)
 		s.step(1 / 60.0f, true);
 	CHECK(s.bodies.empty() && s.particles.empty());
+
+	// left open for a week: the clock still moves by each frame
+	s.t = 7 * 86400.0;
+	double before = s.t;
+	s.step(1 / 60.0f, true);
+	CHECK(s.t - before > 0.016 && s.t - before < 0.017);
+}
+
+// What servers say, as the window shows it
+void test_clean()
+{
+	using model::clean;
+	CHECK(clean("plain", 64) == "plain");
+	CHECK(clean("a\x01" "b\x7f" "c\td", 64) == "abc d");       // controls go, a tab is a space
+	CHECK(clean("one\ntwo", 64) == "onetwo");                    // no newline in a label
+	CHECK(clean("one\ntwo", 64, true) == "one\ntwo");             // but in a message
+	CHECK(clean("x\xe2\x80\xae" "moc.live", 64) == "xmoc.live"); // U+202E, right-to-left override
+	CHECK(clean("a\xe2\x80\x8b" "b", 64) == "ab");                // U+200B, zero width
+	CHECK(clean("\xc2\x85" "c", 64) == "c");                      // U+0085, a C1 control
+	CHECK(clean("caf\xc3\xa9", 64) == "caf\xc3\xa9");             // é stays
+	CHECK(clean("\xff" "a\xc0\xaf", 64) == "\xef\xbf\xbd" "a\xef\xbf\xbd\xef\xbf\xbd"); // bad UTF-8
+	CHECK(clean("abcdef", 3) == "abc\xe2\x80\xa6");               // cut, with …
+	CHECK(clean("abc", 3) == "abc");
+
+	// a peer: its fields and lists cleaned and capped
+	std::string domains;
+	for (int i = 0; i < 100; i++)
+		domains += (i ? "," : "") + std::string("d") + std::to_string(i) + ".vpn";
+	model::Peer p = model::parse_peer("ev\xe2\x80\xaeil kind=server remote=h\x1bost:1194 domains=" +
+					  domains);
+	CHECK(p.name == "evil" && p.remote == "host:1194");
+	CHECK(p.domains.size() == model::MAX_ITEMS && p.domains[0] == "d0.vpn");
 }
 
 int main()
@@ -298,6 +330,7 @@ int main()
 	test_stats_age();
 	test_format();
 	test_map();
+	test_clean();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

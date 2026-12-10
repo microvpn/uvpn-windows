@@ -120,7 +120,8 @@ void Sim::step(float dt, bool drift_on)
 	t += dt;
 	if (drift_on)
 		wander += dt;
-	drift = {sinf(wander * 0.07f) * 40 + sinf(wander * 0.023f) * 25, cosf(wander * 0.053f) * 28};
+	drift = {(float)(sin(wander * 0.07) * 40 + sin(wander * 0.023) * 25),
+		 (float)(cos(wander * 0.053) * 28)};
 
 	// this PC: back to the middle
 	if (held_ != 0) {

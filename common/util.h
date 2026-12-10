@@ -77,10 +77,11 @@ inline bool pipe_is_service(HANDLE pipe)
 }
 
 // Send one request to uvpn-service and return its reply; a transport
-// failure comes back as an ok=0 reply.  The server may identify us but
+// failure comes back as an ok=0 reply.  @timeout_ms waits for the pipe,
+// @reply_ms for the answer.  The server may identify us but
 // not act as us (SECURITY_IDENTIFICATION), and gets nothing before it is
 // known to be the service.
-inline proto::Msg call(const proto::Msg &req, DWORD timeout_ms = 2000)
+inline proto::Msg call(const proto::Msg &req, DWORD timeout_ms = 2000, DWORD reply_ms = 30000)
 {
 	// what the pipe's DACL gives interactive users: not FILE_CREATE_PIPE_INSTANCE
 	constexpr DWORD ACCESS = FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES |
@@ -89,7 +90,9 @@ inline proto::Msg call(const proto::Msg &req, DWORD timeout_ms = 2000)
 	HANDLE pipe;
 	for (;;) {
 		pipe = CreateFileW(proto::PIPE_NAME, ACCESS, 0, nullptr, OPEN_EXISTING,
-				   SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+				   FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT |
+					   SECURITY_IDENTIFICATION,
+				   nullptr);
 		if (pipe != INVALID_HANDLE_VALUE)
 			break;
 		DWORD e = GetLastError();
@@ -105,15 +108,36 @@ inline proto::Msg call(const proto::Msg &req, DWORD timeout_ms = 2000)
 		CloseHandle(pipe);
 		return proto::error("uvpn service's pipe is not the service's: not using it");
 	}
+	// the answer within @reply_ms: a service that took the request and is
+	// stuck must not hold the caller (the GUI's own thread, for some) for good
 	DWORD mode = PIPE_READMODE_MESSAGE;
 	std::string out = req.encode();
 	std::string in(proto::MAX_MSG, '\0');
 	DWORD n = 0;
-	BOOL ok = SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr) &&
-		  TransactNamedPipe(pipe, out.data(), (DWORD)out.size(), in.data(), (DWORD)in.size(),
-				    &n, nullptr);
-	DWORD e = GetLastError();
+	OVERLAPPED ov = {};
+	ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	BOOL ok = ov.hEvent && SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr);
+	DWORD e = ok ? NO_ERROR : GetLastError();
+	if (ok && !TransactNamedPipe(pipe, out.data(), (DWORD)out.size(), in.data(),
+				     (DWORD)in.size(), nullptr, &ov)) {
+		e = GetLastError();
+		if (e == ERROR_IO_PENDING) {
+			if (WaitForSingleObject(ov.hEvent, reply_ms) == WAIT_TIMEOUT)
+				CancelIo(pipe);
+			e = NO_ERROR;
+		} else {
+			ok = FALSE;
+		}
+	}
+	if (ok && !GetOverlappedResult(pipe, &ov, &n, TRUE)) {
+		e = GetLastError();
+		ok = FALSE;
+	}
+	if (ov.hEvent)
+		CloseHandle(ov.hEvent);
 	CloseHandle(pipe);
+	if (!ok && e == ERROR_OPERATION_ABORTED)
+		return proto::error("uvpn service did not answer in time");
 	if (!ok)
 		return proto::error("cannot reach uvpn service: " + win_error(e));
 	in.resize(n);

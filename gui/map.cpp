@@ -27,10 +27,19 @@ constexpr UINT FRAME_MS = 16, FRAME_MS_BACK = 33; // in front, behind other wind
 constexpr uint32_t SKY = 0x07090e, SHEET = 0x10131a, MOON = 0xd9e2f2, ROUTE = 0xc4ccd9;
 enum { HALO, SPARK, PLANET }; // grad()'s kinds
 
+constexpr double TAU = 6.283185307179586;
+
 float fmod_pos(float a, float m)
 {
 	float r = fmodf(a, m);
 	return r < 0 ? r + m : r;
+}
+
+// @x (from the clock, in double) within one @period, as a float: a float
+// clock would lose the frames of a map left open for days
+float cyc(double x, double period)
+{
+	return (float)fmod(x, period);
 }
 
 uint32_t mix(uint32_t c, float k, uint32_t to)
@@ -180,7 +189,8 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	}
 	size_ = sz;
 	views::Painter p(canvas_, dc);
-	const float W = sz.width, H = sz.height, z = zoom_, t = sim_.t;
+	const float W = sz.width, H = sz.height, z = zoom_;
+	const double t = sim_.t; // seconds: double, and each use cut to its period (cyc)
 	const float ox = cam_x_ - sim_.drift.x, oy = cam_y_ - sim_.drift.y;
 	auto fill_glow = [&](int kind, uint32_t c, D2D1_POINT_2F at, float r, float alpha) {
 		ID2D1RadialGradientBrush *b = grad(kind, c);
@@ -201,9 +211,9 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	fill_glow(HALO, 0x14788c, {W * 0.18f - ox * 0.05f, H * 0.8f - oy * 0.05f}, 320, 0.1f);
 	float TW = W + 80, TH = H + 80;
 	for (auto &s : stars_) {
-		float sx = fmod_pos(s.u * TW - ox * s.f - sim_.wander * 3 * s.f, TW) - 40;
+		float sx = fmod_pos(s.u * TW - ox * s.f - (float)fmod(sim_.wander * 3 * s.f, TW), TW) - 40;
 		float sy = fmod_pos(s.v * TH - oy * s.f, TH) - 40;
-		float a = s.a * (0.65f + 0.35f * sinf(t * s.tw + s.ph));
+		float a = s.a * (0.65f + 0.35f * sinf(cyc(t * s.tw + s.ph, TAU)));
 		dc->FillRectangle(D2D1::RectF(sx, sy, sx + s.size, sy + s.size),
 				  p.brush(s.layer == 2 ? 0xdfe8ff : 0xffffff, a));
 	}
@@ -227,7 +237,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 				D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND), nullptr,
 				0, &round);
 			dc->DrawLine(cp, {b.p.x, b.p.y},
-				     p.brush(col::ACCENT, (0.07f + 0.03f * sinf(t * 2)) * b.alpha), 26,
+				     p.brush(col::ACCENT, (0.07f + 0.03f * sinf(cyc(t * 2, TAU))) * b.alpha), 26,
 				     round.Get());
 		}
 		for (int side : {1, -1}) {
@@ -264,8 +274,8 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	uint32_t star = on ? col::ACCENT : col::IDLE;
 	if (on && sim_.dns_block)
 		dc->DrawEllipse(D2D1::Ellipse(cp, 50, 50), p.brush(col::ACCENT, 0.35f), 1.5f,
-				dashes(1.5f, 3.5f, t * 4));
-	float pulse = on ? 1 + 0.05f * sinf(t * 1.6f) : 1;
+				dashes(1.5f, 3.5f, cyc(t * 4, 5)));
+	float pulse = on ? 1 + 0.05f * sinf(cyc(t * 1.6, TAU)) : 1;
 	fill_glow(HALO, star, cp, 80 * pulse, on ? 0.26f : 0.1f);
 	fill_glow(HALO, star, cp, 30, on ? 0.45f : 0.2f);
 	fill_glow(SPARK, on ? 0xc9ffe9 : 0x9aa0a8, cp, 19, 1);
@@ -287,20 +297,20 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 
 		if (b.redirect && up)
 			for (int i = 0; i < 3; i++) {
-				float k = fmod_pos(t * 0.5f + i / 3.0f, 1);
+				float k = (float)fmod(t * 0.5 + i / 3.0, 1.0);
 				float rr = r + 10 + k * 40;
 				dc->DrawEllipse(D2D1::Ellipse(bp, rr, rr), p.brush(col::ACCENT, 0.35f * (1 - k) * A),
 						1.5f);
 			}
 		if (up && b.all_names) {
 			dc->DrawEllipse(D2D1::Ellipse(bp, o.moons, o.moons), p.brush(0xdce6ff, 0.4f * A), 5,
-					dashes(0.2f, 1.4f, -t * 1.6f));
+					dashes(0.2f, 1.4f, -cyc(t * 1.6, 1.6)));
 			p.text("DNS: all names", small_.Get(),
 			       D2D1::RectF(x + o.moons + 6, y - o.moons * 0.55f - 8, x + o.moons + 200, y),
 			       0xdce6ff, 0.75f * A);
 		} else if (up) {
 			for (size_t i = 0; i < b.peer.domains.size(); i++) {
-				float rr = o.moons + i * 13, a = t * (0.45f / (i + 1)) + b.phase + i * 2.1f;
+				float rr = o.moons + i * 13, a = cyc(t * (0.45 / (i + 1)), TAU) + b.phase + i * 2.1f;
 				dc->DrawEllipse(D2D1::Ellipse(bp, rr, rr), p.brush(0xffffff, 0.06f * A), 1);
 				float mx = x + cosf(a) * rr, my = y + sinf(a) * rr * 0.92f;
 				// its name only on the upper side: below, the planet's own is,
@@ -318,7 +328,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		const auto &routes = b.peer.routes;
 		if (up && !routes.empty() && routes.size() <= Sim::FEW_ROUTES) {
 			for (size_t i = 0; i < routes.size(); i++) {
-				float a = -t * 0.18f + b.phase + i * 6.2832f / routes.size();
+				float a = -cyc(t * 0.18, TAU) + b.phase + i * 6.2832f / routes.size();
 				float sx = x + cosf(a) * o.routes, sy = y + sinf(a) * o.routes;
 				dc->SetTransform(D2D1::Matrix3x2F::Rotation(a * 2 * 57.2958f) *
 						 D2D1::Matrix3x2F::Translation(sx, sy) * world);
@@ -340,7 +350,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 					 D2D1::Matrix3x2F::Translation(x, y) * world);
 			const int n = 70;
 			for (int i = 0; i < n; i++) {
-				float a = i * 6.2832f / n + t * 0.12f, j = ((i * 37) % 11) / 11.0f;
+				float a = i * 6.2832f / n + cyc(t * 0.12, TAU), j = ((i * 37) % 11) / 11.0f;
 				float bx = cosf(a) * (o.routes + j * 8), by = sinf(a) * (o.routes + j * 8) * 0.38f;
 				float s = 2 + j;
 				dc->FillRectangle(D2D1::RectF(bx - 1, by - 1, bx - 1 + s, by - 1 + s),
@@ -392,7 +402,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		const std::string &st = b.peer.state;
 		uint32_t sc = st == "up" ? col::ACCENT : st == "connecting" ? col::WARN : col::IDLE;
 		dc->DrawEllipse(D2D1::Ellipse(bp, r + 6, r + 6), p.brush(sc, (h ? 1 : 0.8f) * A), 2,
-				st == "connecting" ? dashes(2.5f, 2.5f, -t * 10) : nullptr);
+				st == "connecting" ? dashes(2.5f, 2.5f, -cyc(t * 10, 5)) : nullptr);
 
 		// its name, and its traffic or state
 		float ly = y + r + 12 + (mesh ? 4 : 0);
@@ -439,10 +449,14 @@ void Window::tooltip(views::Painter &p, D2D1_SIZE_F sz)
 	};
 	std::vector<Line> L;
 	IDWriteTextFormat *bold = name_.Get(), *body = small_.Get(), *mono = mono_.Get();
+	// a few, and how many more: one line of the tooltip
 	auto join = [](const std::vector<std::string> &xs) {
+		constexpr size_t SHOWN = 4;
 		std::string s;
-		for (auto &x : xs)
-			s += (s.empty() ? "" : ", ") + x;
+		for (size_t i = 0; i < xs.size() && i < SHOWN; i++)
+			s += (s.empty() ? "" : ", ") + xs[i];
+		if (xs.size() > SHOWN)
+			s += "  +" + std::to_string(xs.size() - SHOWN) + " more";
 		return s;
 	};
 	const Body *b = sim_.body(hover_.id);
@@ -511,10 +525,11 @@ void Window::tooltip(views::Painter &p, D2D1_SIZE_F sz)
 			w = std::max(w, tm.widthIncludingTrailingWhitespace);
 		}
 	}
-	float bw = w + 26, bh = L.size() * 18.0f + 14;
+	// never wider than the window, nor off its left edge (a long line is cut)
+	float bw = std::min(w + 26, std::max(60.0f, sz.width - 16)), bh = L.size() * 18.0f + 14;
 	float bx = mouse_.x + 16, by = mouse_.y + 16;
 	if (bx + bw > sz.width - 8)
-		bx = mouse_.x - bw - 12;
+		bx = std::max(8.0f, mouse_.x - bw - 12);
 	if (by + bh > sz.height - 8)
 		by = std::max(8.0f, sz.height - 8 - bh);
 	D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(bx, by, bx + bw, by + bh), 8, 8);
@@ -570,9 +585,12 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	case WM_ACTIVATE:
+		// the frame rate for in front, or behind (the foreground window may
+		// not be this one yet); then DefWindowProc gives it the keyboard
 		if (animating_)
-			animate(true); // the frame rate for in front, or behind
-		return 0;
+			SetTimer(w_, TIMER_FRAME, LOWORD(wp) != WA_INACTIVE ? FRAME_MS : FRAME_MS_BACK,
+				 nullptr);
+		break;
 	case WM_SIZE:
 		animate(wp != SIZE_MINIMIZED);
 		if (wp != SIZE_MINIMIZED)

@@ -84,8 +84,8 @@ public:
 	Vec client, client_v;
 	bool connected = false, dns_block = false;
 	std::string profile;
-	float t = 0;     // seconds since it began
-	float wander = 0; // seconds of drift
+	double t = 0;     // seconds since it began (double: a map open for days)
+	double wander = 0; // seconds of drift
 	Vec drift;       // the whole map's slow wander
 
 private:

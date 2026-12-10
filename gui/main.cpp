@@ -46,6 +46,8 @@ constexpr UINT WM_TRAY = WM_APP + 1;
 constexpr UINT WM_LOG = WM_APP + 2;
 // a connect's or disconnect's answer: lParam is a new Msg
 constexpr UINT WM_ANSWER = WM_APP + 3;
+// lParam: the service's status (a Msg *), from poll()'s thread
+constexpr UINT WM_STATUS = WM_APP + 4;
 constexpr UINT_PTR TIMER_POLL = 1;
 constexpr size_t LOG_MAX_CHARS = 1 << 20;
 constexpr UINT32 LOG_BG = 0x1c1c1c, LOG_TEXT = 0xd6d9df; // 0xRRGGBB
@@ -251,11 +253,32 @@ void auth_check()
 // ---------------------------------------------------------------------
 // Polling the service
 
+// The status is asked for on a thread, one request at a time: the
+// window's thread never waits for the service
+bool g_polling;
+
 void poll()
 {
 	if (g_asking && GetTickCount64() - g_asking_since < ASK_PAUSE_MS)
 		return; // the service is busy with it: what it says comes after
-	g_model.update(util::call(Msg().set("cmd", "status"), 1000), GetTickCount64());
+	if (g_polling)
+		return;
+	g_polling = true;
+	HWND to = g_app;
+	std::thread([to] {
+		auto *r = new Msg(util::call(Msg().set("cmd", "status"), 1000, 5000));
+		if (!PostMessageW(to, WM_STATUS, 0, (LPARAM)r))
+			delete r;
+	}).detach();
+}
+
+// The status poll() asked for
+void polled(const Msg &status)
+{
+	g_polling = false;
+	if (g_asking && GetTickCount64() - g_asking_since < ASK_PAUSE_MS)
+		return; // asked before a request the service is now busy with
+	g_model.update(status, GetTickCount64());
 	std::string tray = g_model.service_up ? g_model.state + " " + g_model.active +
 							" " + std::to_string(g_model.peers_up()) + "/" +
 							std::to_string(g_model.peers.size())
@@ -295,8 +318,11 @@ void log_thread()
 			}
 		}
 		next = strtoull(r.get("next").c_str(), nullptr, 10);
-		if (!r.body.empty())
-			PostMessageW(g_app, WM_LOG, 0, (LPARAM) new std::string(std::move(r.body)));
+		if (!r.body.empty()) {
+			auto *text = new std::string(std::move(r.body));
+			if (!PostMessageW(g_app, WM_LOG, 0, (LPARAM)text))
+				delete text;
+		}
 	}
 }
 
@@ -503,6 +529,11 @@ LRESULT CALLBACK app_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 		}
 		poll(); // the state changes with what uvpn logs
 		return 0;
+	case WM_STATUS: {
+		std::unique_ptr<Msg> r((Msg *)lp);
+		polled(*r);
+		return 0;
+	}
 	case WM_ANSWER: {
 		std::unique_ptr<Msg> r((Msg *)lp);
 		g_asking--;
@@ -554,6 +585,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int)
 			PostMessageW(other, WM_COMMAND, ID_TRAY_OPEN, 0);
 		return 0;
 	}
+
+	// a single-threaded apartment: UI Automation then calls our providers
+	// (gui/a11y.cpp) on this thread, never while a frame is being drawn
+	CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
 	INITCOMMONCONTROLSEX icc = {sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES};
 	InitCommonControlsEx(&icc);

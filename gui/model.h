@@ -38,6 +38,14 @@ struct Peer {
 // One peer field of the status: "name key=value key=value"
 Peer parse_peer(const std::string &line);
 
+// At most this many DNS servers, domains or routes per peer
+constexpr size_t MAX_ITEMS = 64;
+
+// What a server said, as the window may show it: no control characters
+// (but newlines, with @lines), no bidirectional or zero-width ones, bad
+// UTF-8 replaced, at most @max characters ("…" ending one cut short)
+std::string clean(const std::string &s, size_t max, bool lines = false);
+
 class Model {
 public:
 	static constexpr size_t HISTORY = 60; // seconds in the graph
