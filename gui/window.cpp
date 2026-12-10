@@ -11,6 +11,7 @@
 
 #include "format.h"
 #include "util.h"
+#include "version.h"
 
 using util::widen;
 
@@ -434,6 +435,10 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	buttons_.push_back({lr, LOG, true, {}});
 	if (hot(LOG))
 		dc->FillRoundedRectangle(D2D1::RoundedRect(lr, 6, 6), p.brush(0xffffff, 0.06f));
+	// which uvpn this is, out of the way
+	D2D1_RECT_F vr = D2D1::RectF(W - M - 100, lr.top + 7, W - M, lr.bottom);
+	p.text(UVPN_VER_STR, f.label.Get(), vr, col::TEXT_DIM, 0.45f, DWRITE_TEXT_ALIGNMENT_TRAILING);
+	item(a11y::Item::TEXT, "version", std::string("Version ") + UVPN_VER_STR, vr, false);
 	p.text("Show log", f.body.Get(), D2D1::RectF(lr.left, lr.top + 5, lr.right, lr.bottom),
 	       col::TEXT_DIM, hot(LOG) ? 1 : 0.75f, DWRITE_TEXT_ALIGNMENT_CENTER);
 	item(a11y::Item::BUTTON, "log", "Show log", lr);

@@ -2,6 +2,7 @@
 #include <windows.h>
 #include "resource.h"
 
+IDI_APP          ICON "icons/connected.ico"
 IDI_CONNECTED    ICON "icons/connected.ico"
 IDI_DISCONNECTED ICON "icons/disconnected.ico"
 IDI_CONNECTING   ICON "icons/connecting.ico"

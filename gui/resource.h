@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 
+// the program's own icon, the logo, for its shortcut and so its taskbar
+// button: the lowest id comes first
+#define IDI_APP 100
+
 // in this order: the GUI indexes them from IDI_DISCONNECTED
 #define IDI_DISCONNECTED 101
 #define IDI_CONNECTING 102
