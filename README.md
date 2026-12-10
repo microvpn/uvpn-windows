@@ -15,6 +15,10 @@ of them, [lstipakov/uvpn](https://github.com/lstipakov/uvpn/tree/windows)
 [lstipakov/libdco](https://github.com/lstipakov/libdco/tree/windows-backend)
 (`windows-backend`), until it is.
 
+<p align="center"><img src="docs/gui.png" width="400"
+alt="The uvpn window, connected to a profile with two servers: a traffic
+graph of the last minute and each peer with its addresses and DNS"></p>
+
 ## Layout
 
 | Path | What |
