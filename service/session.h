@@ -63,6 +63,7 @@ private:
 		std::string rx = "0", tx = "0";
 		uint64_t retry_at = 0;
 		uint64_t up_at = 0; // GetTickCount64() when it came up
+		uint64_t stats_at = 0; // GetTickCount64() when rx and tx came, 0: never
 	};
 
 	// May @c see and steer the session (the current one, or the last)?

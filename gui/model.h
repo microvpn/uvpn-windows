@@ -23,6 +23,7 @@ struct Peer {
 	std::string name; // "profile" for the one at the top of the profile
 	std::string kind, state, remote, proto, addr, vpn4, vpn6;
 	uint64_t rx = 0, tx = 0; // bytes, while up
+	int stats_age = -1;      // ms since uvpn read rx and tx; -1: not said
 	int retry = -1;          // seconds to the next attempt, while down
 	int uptime = -1;         // seconds, while up
 	bool redirect = false;   // its server carries all traffic
@@ -64,10 +65,11 @@ public:
 private:
 	void sample(uint64_t now_ms);
 
-	// the counters at the last sample, by peer name
+	// each peer's counters when they last changed hands, by peer name:
+	// at is when uvpn read them (when we did, if the service does not say)
 	struct Seen {
 		std::string name;
-		uint64_t rx, tx;
+		uint64_t rx, tx, at;
 	};
 	std::vector<Seen> seen_;
 	uint64_t sample_at_ = 0; // 0: none yet

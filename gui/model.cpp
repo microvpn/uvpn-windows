@@ -61,6 +61,8 @@ Peer parse_peer(const std::string &line)
 			p.rx = strtoull(v.c_str(), nullptr, 10);
 		else if (k == "tx")
 			p.tx = strtoull(v.c_str(), nullptr, 10);
+		else if (k == "stats-age")
+			p.stats_age = to_int(v);
 		else if (k == "retry")
 			p.retry = to_int(v);
 		else if (k == "uptime")
@@ -151,30 +153,56 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 		sample(now_ms);
 }
 
+// A rate is the bytes between two readings of a peer's counters over the
+// time between them.  uvpn reads them every 2 s or so, and we ask every
+// second: dividing by our own interval would make every other second 0 and
+// the next double.  Between readings a peer keeps its rate; with none for
+// STALE_MS it has none.
 void Model::sample(uint64_t now_ms)
 {
+	constexpr uint64_t STALE_MS = 5000;
 	if (sample_at_ && now_ms - sample_at_ < 1000)
 		return;
-	if (sample_at_) {
-		double secs = (now_ms - sample_at_) / 1000.0;
-		rate = Rate{};
-		for (auto &p : peers) {
+	rate = Rate{};
+	std::vector<Seen> seen;
+	for (auto &p : peers) {
+		if (p.state != "up") {
 			p.rate = Rate{};
-			if (p.state != "up")
-				continue;
-			// a peer not up at the last sample started from 0, and so
-			// does one whose counters went back (it came up again)
-			uint64_t prx = 0, ptx = 0;
-			for (auto &s : seen_)
-				if (s.name == p.name) {
-					prx = s.rx;
-					ptx = s.tx;
-				}
-			p.rate.rx = (p.rx >= prx ? p.rx - prx : p.rx) / secs;
-			p.rate.tx = (p.tx >= ptx ? p.tx - ptx : p.tx) / secs;
-			rate.rx += p.rate.rx;
-			rate.tx += p.rate.tx;
+			continue;
 		}
+		uint64_t at = now_ms - std::min<uint64_t>(p.stats_age > 0 ? p.stats_age : 0, now_ms);
+		const Seen *s = nullptr;
+		for (auto &o : seen_)
+			if (o.name == p.name)
+				s = &o;
+		// a peer not up at the last sample started from 0 since then
+		Seen zero{p.name, 0, 0, sample_at_};
+		if (!s) {
+			if (!sample_at_) {
+				p.rate = Rate{};
+				seen.push_back({p.name, p.rx, p.tx, at});
+				continue;
+			}
+			s = &zero;
+		}
+		// a new reading: uvpn's, or with no age from the service, ours
+		bool fresh = p.stats_age >= 0 ? at > s->at + 500 : at > s->at;
+		if (fresh) {
+			double secs = (at - s->at) / 1000.0;
+			// counters that went back: it came up again, from 0
+			p.rate.rx = (p.rx >= s->rx ? p.rx - s->rx : p.rx) / secs;
+			p.rate.tx = (p.tx >= s->tx ? p.tx - s->tx : p.tx) / secs;
+			seen.push_back({p.name, p.rx, p.tx, at});
+		} else {
+			if (now_ms - s->at > STALE_MS)
+				p.rate = Rate{};
+			seen.push_back(*s);
+		}
+		rate.rx += p.rate.rx;
+		rate.tx += p.rate.tx;
+	}
+	seen_ = std::move(seen);
+	if (sample_at_) {
 		// each second since the last sample, at the average
 		size_t n = std::min((size_t)((now_ms - sample_at_) / 1000), HISTORY);
 		for (size_t i = 0; i < n; i++)
@@ -187,10 +215,6 @@ void Model::sample(uint64_t now_ms)
 			peak.tx = std::max(peak.tx, r.tx);
 		}
 	}
-	seen_.clear();
-	for (auto &p : peers)
-		if (p.state == "up")
-			seen_.push_back({p.name, p.rx, p.tx});
 	sample_at_ = now_ms;
 }
 

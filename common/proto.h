@@ -31,7 +31,8 @@
 // for the one at the top of the profile), then space-separated key=value:
 // kind=server|mesh state=connecting|up|down|waiting [remote=HOST:PORT
 // proto=udp|tcp addr=A] [vpn4=A vpn6=A rx=BYTES tx=BYTES: in up]
-// [retry=SECONDS: in down].  Also in up: [uptime=SECONDS] [redirect=1: its
+// [retry=SECONDS: in down].  Also in up: [stats-age=MS: how long ago uvpn
+// read rx and tx, which it does every 2 s or so] [uptime=SECONDS] [redirect=1: its
 // server carries all traffic] [dns=A,A [domains=D,D]: its server's DNS
 // servers, for those domains, or with no domains for all names].  No value
 // has a space.

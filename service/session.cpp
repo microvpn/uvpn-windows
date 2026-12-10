@@ -85,8 +85,11 @@ Msg Session::status(const Caller &c)
 		if (p.state == "down" && p.retry_at)
 			v += " retry=" +
 			     std::to_string(p.retry_at > now ? (p.retry_at - now + 999) / 1000 : 0);
-		if (p.state == "up")
+		if (p.state == "up") {
 			v += " rx=" + p.rx + " tx=" + p.tx;
+			if (p.stats_at)
+				v += " stats-age=" + std::to_string(now > p.stats_at ? now - p.stats_at : 0);
+		}
 		peer_extras_locked(p, v, now);
 		m.set("peer", v);
 	}
@@ -354,6 +357,7 @@ void Session::notice_locked(const Msg &m)
 		if (p && !m.get("peer").empty()) {
 			p->rx = m.get("rx-bytes").empty() ? "0" : m.get("rx-bytes");
 			p->tx = m.get("tx-bytes").empty() ? "0" : m.get("tx-bytes");
+			p->stats_at = GetTickCount64();
 		}
 	} else if (op == "notice-auth-pending") {
 		// for the GUI, which shows each new one (auth_seq_) once
@@ -418,8 +422,10 @@ void Session::peer_locked(const Msg &m)
 	unsigned long retry = strtoul(m.get("retry").c_str(), nullptr, 10);
 	p->retry_at =
 		state == "down" && !m.get("retry").empty() ? GetTickCount64() + retry * 1000ULL : 0;
-	if (state != "up")
+	if (state != "up") {
 		p->rx = p->tx = "0";
+		p->stats_at = 0;
+	}
 	if (changed) {
 		std::string line = "uvpn-service: peer " + name + ": " + state;
 		if (!p->remote.empty())

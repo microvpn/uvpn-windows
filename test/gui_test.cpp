@@ -120,6 +120,32 @@ void test_rates()
 	CHECK(m.history.size() == 2 && near(m.history[0].rx, 5000) && near(m.rate.rx, 1000));
 }
 
+// uvpn reads the counters every 2 s; we ask every second, and the service
+// says how old they are: a steady rate stays steady
+void test_stats_age()
+{
+	auto at = [](const std::string &name, uint64_t rx, int age) {
+		return up(name, rx, 0) + " stats-age=" + std::to_string(age);
+	};
+	model::Model m;
+	m.update(status("connected", {at("a", 0, 300)}), 10000);	// read at 9700
+	m.update(status("connected", {at("a", 0, 1300)}), 11000);	// the same
+	m.update(status("connected", {at("a", 2000, 300)}), 12000);	// read at 11700
+	CHECK(near(m.rate.rx, 1000));
+	m.update(status("connected", {at("a", 2000, 1300)}), 13000);	// held, not 0
+	CHECK(near(m.rate.rx, 1000));
+	m.update(status("connected", {at("a", 4000, 300)}), 14000);	// not 2000
+	CHECK(near(m.rate.rx, 1000));
+	CHECK(near(m.peak.rx, 1000));
+	// a reading 2.5 s after the last: over 2.5 s
+	m.update(status("connected", {at("a", 4000, 1300)}), 15000);
+	m.update(status("connected", {at("a", 9000, 800)}), 17000);	// read at 16200
+	CHECK(near(m.rate.rx, 2000));
+	// no reading for over 5 s: no rate
+	m.update(status("connected", {at("a", 9000, 5800)}), 22000);
+	CHECK(near(m.rate.rx, 0));
+}
+
 void test_format()
 {
 	CHECK(format::rate(0) == "0 B/s");
@@ -179,6 +205,7 @@ int main()
 {
 	test_parse();
 	test_rates();
+	test_stats_age();
 	test_format();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
