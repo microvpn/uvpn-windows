@@ -53,6 +53,9 @@ private:
 // diamond.  @t: seconds, for the glow's pulse
 enum class OrbState { idle, connecting, connected };
 OrbState orb_state(const model::Model &m);
+
+// Whether Windows may animate (Settings, Accessibility, Animation effects)
+bool animations();
 void orb(Painter &p, D2D1_POINT_2F centre, float radius, OrbState s, double t);
 
 // The last minute of traffic, download over upload, scaled to its peak

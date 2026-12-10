@@ -5,6 +5,7 @@
 #include "map.h"
 
 #include <dwmapi.h>
+#include <wtsapi32.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -40,6 +41,13 @@ float fmod_pos(float a, float m)
 float cyc(double x, double period)
 {
 	return (float)fmod(x, period);
+}
+
+// The frame rate: full in front, half behind, or with Windows told not to
+// animate (the map then holds still but for traffic)
+UINT frame_ms(bool front)
+{
+	return front && views::animations() ? FRAME_MS : FRAME_MS_BACK;
 }
 
 uint32_t mix(uint32_t c, float k, uint32_t to)
@@ -107,19 +115,22 @@ void Window::show()
 	animate(true);
 }
 
+// Hidden, the map waits: show() takes the model as it is then (and gone
+// peers do not pile up meanwhile)
 void Window::changed()
 {
-	sim_.update(*m_);
+	if (animating_)
+		sim_.update(*m_);
 }
 
 // A frame each FRAME_MS while it can be seen; none otherwise
 void Window::animate(bool on)
 {
-	on = on && IsWindowVisible(w_) && !IsIconic(w_);
+	on = on && IsWindowVisible(w_) && !IsIconic(w_) && !locked_;
 	if (on && !animating_)
 		QueryPerformanceCounter(&last_);
 	if (on)
-		SetTimer(w_, TIMER_FRAME, GetForegroundWindow() == w_ ? FRAME_MS : FRAME_MS_BACK, nullptr);
+		SetTimer(w_, TIMER_FRAME, frame_ms(GetForegroundWindow() == w_), nullptr);
 	else
 		KillTimer(w_, TIMER_FRAME);
 	animating_ = on;
@@ -567,6 +578,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 	case WM_CREATE: {
 		BOOL dark = TRUE;
 		DwmSetWindowAttribute(w_, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
+		WTSRegisterSessionNotification(w_, NOTIFY_FOR_THIS_SESSION); // pause while locked
 		canvas_.attach(w_, [this](ID2D1DeviceContext *dc, D2D1_SIZE_F sz) { draw(dc, sz); });
 		fonts_.create(canvas_);
 		name_.Attach(canvas_.text_format(13, DWRITE_FONT_WEIGHT_SEMI_BOLD));
@@ -575,21 +587,45 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	case WM_TIMER: {
+		// on another virtual desktop: nothing to draw, a look now and then
+		BOOL cloaked = FALSE;
+		DwmGetWindowAttribute(w_, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+		if ((cloaked != FALSE) != cloaked_) {
+			cloaked_ = cloaked != FALSE;
+			SetTimer(w_, TIMER_FRAME, cloaked_ ? 500 : frame_ms(GetForegroundWindow() == w_),
+				 nullptr);
+			QueryPerformanceCounter(&last_);
+		}
+		if (cloaked_)
+			return 0;
 		LARGE_INTEGER now;
 		QueryPerformanceCounter(&now);
 		float dt = std::min(0.05f, (float)(now.QuadPart - last_.QuadPart) / freq_.QuadPart);
 		last_ = now;
-		sim_.step(dt, true);
+		sim_.step(dt, views::animations());
 		fit(dt);
+		// the bodies move under a still mouse: what it points at, again
+		if (held_.what == Sim::What::none && !panning_ && mouse_.x > -1000)
+			hover_ = sim_.pick(world(mouse_));
 		canvas_.redraw();
 		return 0;
 	}
+	case WM_WTSSESSION_CHANGE:
+		if (wp == WTS_SESSION_LOCK || wp == WTS_SESSION_UNLOCK) {
+			bool was = animating_ || locked_;
+			locked_ = wp == WTS_SESSION_LOCK;
+			if (was)
+				animate(!locked_);
+		}
+		return 0;
+	case WM_DESTROY:
+		WTSUnRegisterSessionNotification(w_);
+		break;
 	case WM_ACTIVATE:
 		// the frame rate for in front, or behind (the foreground window may
 		// not be this one yet); then DefWindowProc gives it the keyboard
 		if (animating_)
-			SetTimer(w_, TIMER_FRAME, LOWORD(wp) != WA_INACTIVE ? FRAME_MS : FRAME_MS_BACK,
-				 nullptr);
+			SetTimer(w_, TIMER_FRAME, frame_ms(LOWORD(wp) != WA_INACTIVE), nullptr);
 		break;
 	case WM_SIZE:
 		animate(wp != SIZE_MINIMIZED);

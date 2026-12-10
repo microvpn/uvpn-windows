@@ -172,6 +172,8 @@ INT_PTR CALLBACK challenge_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 		SetDlgItemTextW(d, IDC_PROMPT, c->prompt.c_str());
 		if (!c->echo)
 			SendDlgItemMessageW(d, IDC_ANSWER, EM_SETPASSWORDCHAR, 0x25cf, 0);
+		// the service takes 511 bytes: as many characters, the most it can be
+		SendDlgItemMessageW(d, IDC_ANSWER, EM_LIMITTEXT, 511, 0);
 		return TRUE;
 	case WM_COMMAND:
 		if (LOWORD(wp) == IDOK) {
@@ -195,6 +197,7 @@ INT_PTR CALLBACK challenge_proc(HWND d, UINT msg, WPARAM wp, LPARAM lp)
 // after the user has seen where it goes.
 void auth_url(const std::string &name, const std::string &url)
 {
+	std::string seq = g_model.auth_seq;
 	if (_strnicmp(url.c_str(), "https://", 8) != 0) {
 		error_box(name + " asked to open a page that is not https, which uvpn does not "
 				 "open:\n\n" + url);
@@ -202,8 +205,14 @@ void auth_url(const std::string &name, const std::string &url)
 	}
 	std::wstring q = widen(name) + L" asks you to sign in, in your browser, at\n\n" +
 			 widen(url) + L"\n\nOpen this page?";
-	if (MessageBoxW(owner(), q.c_str(), L"uvpn: sign in", MB_YESNO | MB_ICONQUESTION) == IDYES)
-		ShellExecuteW(owner(), L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+	if (MessageBoxW(owner(), q.c_str(), L"uvpn: sign in", MB_YESNO | MB_ICONQUESTION) != IDYES)
+		return;
+	// the polls went on under the question: the server may no longer ask
+	if (g_model.auth_seq != seq) {
+		error_box(name + " no longer asks to sign in there: the page is not opened.");
+		return;
+	}
+	ShellExecuteW(owner(), L"open", widen(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // A question, shown as plain text (it comes from the server); the answer
@@ -216,8 +225,15 @@ void auth_challenge(const std::string &name, const std::string &challenge, bool 
 	g_auth_dlg = nullptr;
 	if (r0 != IDOK)
 		return;
-	Msg r = util::call(Msg().set("cmd", "cr-response").set("text", narrow(c.answer)), 5000);
+	std::string text = narrow(c.answer);
 	SecureZeroMemory(c.answer.data(), c.answer.size() * sizeof(wchar_t));
+	if (text.size() > 511) {
+		SecureZeroMemory(text.data(), text.size());
+		error_box("The answer is too long: at most 511 bytes.");
+		return;
+	}
+	Msg r = util::call(Msg().set("cmd", "cr-response").set("text", text), 5000);
+	SecureZeroMemory(text.data(), text.size());
 	if (!r.ok())
 		error_box(r.get("error"));
 }
@@ -329,23 +345,50 @@ void log_thread()
 // ---------------------------------------------------------------------
 // The log's window: the text, read-only, dark as uvpn's window
 
+// New lines at the end.  One reading further up keeps their place and
+// selection; at the end (the caret there), the window follows.
 void append_log(const std::string &text)
 {
 	std::wstring w;
 	for (wchar_t c : widen(text)) {
 		if (c == L'\n')
 			w += L'\r';
-		w += c;
+		w += c ? c : L' '; // a NUL would end the text there
 	}
+	DWORD s0 = 0, s1 = 0;
+	SendMessageW(g_log, EM_GETSEL, (WPARAM)&s0, (LPARAM)&s1);
 	int len = GetWindowTextLengthW(g_log);
+	bool follow = s1 >= (DWORD)len;
+	int top = (int)SendMessageW(g_log, EM_GETFIRSTVISIBLELINE, 0, 0);
+	SendMessageW(g_log, WM_SETREDRAW, FALSE, 0);
 	if ((size_t)len + w.size() > LOG_MAX_CHARS) {
-		// drop the older half
-		SendMessageW(g_log, EM_SETSEL, 0, len / 2);
+		// drop the older half, at the start of a line
+		int line = (int)SendMessageW(g_log, EM_LINEFROMCHAR, len / 2, 0) + 1;
+		int cut = (int)SendMessageW(g_log, EM_LINEINDEX, line, 0);
+		if (cut <= 0) {
+			cut = len / 2;
+			line = 0;
+		}
+		SendMessageW(g_log, EM_SETSEL, 0, cut);
 		SendMessageW(g_log, EM_REPLACESEL, FALSE, (LPARAM)L"");
-		len = GetWindowTextLengthW(g_log);
+		len -= cut;
+		s0 = s0 > (DWORD)cut ? s0 - cut : 0;
+		s1 = s1 > (DWORD)cut ? s1 - cut : 0;
+		top = top > line ? top - line : 0;
 	}
 	SendMessageW(g_log, EM_SETSEL, len, len);
 	SendMessageW(g_log, EM_REPLACESEL, FALSE, (LPARAM)w.c_str());
+	if (follow) {
+		int end = GetWindowTextLengthW(g_log);
+		SendMessageW(g_log, EM_SETSEL, end, end);
+		SendMessageW(g_log, EM_SCROLLCARET, 0, 0);
+	} else {
+		SendMessageW(g_log, EM_SETSEL, s0, s1);
+		int now = (int)SendMessageW(g_log, EM_GETFIRSTVISIBLELINE, 0, 0);
+		SendMessageW(g_log, EM_LINESCROLL, 0, top - now);
+	}
+	SendMessageW(g_log, WM_SETREDRAW, TRUE, 0);
+	InvalidateRect(g_log, nullptr, TRUE);
 }
 
 COLORREF colorref(UINT32 rgb)

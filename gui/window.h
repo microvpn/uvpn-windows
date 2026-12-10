@@ -65,6 +65,8 @@ private:
 	LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
 	void draw(ID2D1DeviceContext *dc, D2D1_SIZE_F size);
 	void fit();
+	// the animation timer, at the rate the orb needs, or none (idle, hidden)
+	void tick();
 	void press(Button b);
 	// step through the profiles (+1, -1)
 	void select(int step);
@@ -84,6 +86,7 @@ private:
 	Actions actions_;
 	HICON *icons_ = nullptr;
 	int icon_ = -1;
+	UINT frame_ms_ = 0; // the animation timer's, 0: none
 	canvas::Canvas canvas_;
 	views::Fonts fonts_;
 	views::PeerList list_;

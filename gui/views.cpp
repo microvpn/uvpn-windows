@@ -59,6 +59,8 @@ ID2D1SolidColorBrush *Painter::brush(UINT32 colour, float alpha)
 void Painter::text(const std::string &s, IDWriteTextFormat *f, D2D1_RECT_F r, UINT32 colour,
 		   float alpha, DWRITE_TEXT_ALIGNMENT align)
 {
+	if (alpha < 0.01f)
+		return; // not to be seen: no layout for it
 	std::wstring w = widen(s);
 	f->SetTextAlignment(align);
 	dc_->DrawText(w.c_str(), (UINT32)w.size(), f, r, brush(colour, alpha),
@@ -101,6 +103,13 @@ ComPtr<ID2D1PathGeometry> Painter::diamond(D2D1_POINT_2F c, float r)
 
 // ---------------------------------------------------------------------
 // The orb
+
+bool animations()
+{
+	BOOL on = TRUE;
+	SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &on, 0);
+	return on != FALSE;
+}
 
 OrbState orb_state(const model::Model &m)
 {

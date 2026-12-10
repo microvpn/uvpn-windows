@@ -61,6 +61,8 @@ private:
 	D2D1_SIZE_F size_ = {};
 	LARGE_INTEGER last_ = {}, freq_ = {};
 	bool animating_ = false;
+	bool locked_ = false;  // the session: no frames until it is unlocked
+	bool cloaked_ = false; // on another virtual desktop: a look twice a second
 	// the mouse
 	Sim::Hit hover_, held_;
 	bool panning_ = false;

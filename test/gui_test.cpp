@@ -323,6 +323,39 @@ void test_clean()
 	CHECK(p.domains.size() == model::MAX_ITEMS && p.domains[0] == "d0.vpn");
 }
 
+// Busy peers share the particles: none takes them all
+void test_map_share()
+{
+	model::Model m;
+	std::vector<std::string> zero, busy;
+	for (int i = 0; i < 10; i++) {
+		std::string n = "p" + std::to_string(i);
+		zero.push_back(n + " kind=mesh state=up rx=0 tx=0");
+		busy.push_back(n + " kind=mesh state=up rx=900000000 tx=900000000");
+	}
+	Msg a = status("connected", {}), b = status("connected", {});
+	for (auto &l : zero)
+		a.set("peer", l);
+	for (auto &l : busy)
+		b.set("peer", l);
+	m.update(a, 1000);
+	m.update(b, 2000);
+	map::Sim s;
+	s.update(m);
+	for (int i = 0; i < 600; i++)
+		s.step(1 / 60.0f, true);
+	size_t share = map::Sim::MAX_PARTICLES / 10, most = 0, least = SIZE_MAX;
+	for (auto &body : s.bodies) {
+		size_t n = 0;
+		for (auto &q : s.particles)
+			n += q.body == body.id;
+		most = std::max(most, n);
+		least = std::min(least, n);
+	}
+	CHECK(s.particles.size() <= map::Sim::MAX_PARTICLES);
+	CHECK(most <= share && least > 0);
+}
+
 int main()
 {
 	test_parse();
@@ -331,6 +364,7 @@ int main()
 	test_format();
 	test_map();
 	test_clean();
+	test_map_share();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

@@ -132,7 +132,17 @@ void Sim::step(float dt, bool drift_on)
 		client.y += client_v.y * dt;
 	}
 
+	// the particles: each peer with traffic its share, so a busy one
+	// leaves some for the others
+	size_t busy = 0;
+	for (auto &b : bodies)
+		busy += b.peer.state == "up" && !b.gone && (b.rx >= 500 || b.tx >= 500);
+	size_t share = MAX_PARTICLES / std::max<size_t>(1, busy);
+
 	for (auto &b : bodies) {
+		size_t mine = 0;
+		for (auto &q : particles)
+			mine += q.body == b.id;
 		float dx = b.p.x - client.x, dy = b.p.y - client.y;
 		float d = std::max(1.0f, sqrtf(dx * dx + dy * dy)), ux = dx / d, uy = dy / d;
 		float spring = -2.2f * (d - rest(b));
@@ -172,7 +182,7 @@ void Sim::step(float dt, bool drift_on)
 				return;
 			acc += std::min(45.0f, 2 + 9 * log10f(1 + (float)rate / 4e4f)) * dt;
 			for (; acc >= 1; acc -= 1)
-				if (particles.size() < MAX_PARTICLES)
+				if (particles.size() < MAX_PARTICLES && mine++ < share)
 					particles.push_back({b.id, side, 0, 0.35f + rnd() * 0.3f,
 							     (rnd() - 0.5f) * 14, 0.6f + rnd() * 0.7f});
 		};

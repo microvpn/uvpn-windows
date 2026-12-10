@@ -108,7 +108,27 @@ void Window::show()
 	}
 	ShowWindow(w_, IsIconic(w_) ? SW_RESTORE : SW_SHOW);
 	SetForegroundWindow(w_);
-	SetTimer(w_, TIMER_ANIMATE, 33, nullptr);
+	tick();
+}
+
+// Only the orb moves (and the dots of "Connecting..."): a quick pulse
+// while connecting, a slow one when connected, none when idle, nor when
+// Windows is told not to animate.  Nothing moves: no frames but those a
+// change asks for.
+void Window::tick()
+{
+	views::OrbState s = views::orb_state(*m_);
+	UINT ms = 0;
+	if (IsWindowVisible(w_) && !IsIconic(w_) && s != views::OrbState::idle &&
+	    views::animations())
+		ms = s == views::OrbState::connecting ? 33 : 66;
+	if (ms == frame_ms_)
+		return;
+	if (ms)
+		SetTimer(w_, TIMER_ANIMATE, ms, nullptr);
+	else
+		KillTimer(w_, TIMER_ANIMATE);
+	frame_ms_ = ms;
 }
 
 void Window::changed()
@@ -120,6 +140,7 @@ void Window::changed()
 		SendMessageW(w_, WM_SETICON, ICON_BIG, (LPARAM)icons_[3 + icon]);
 		SendMessageW(w_, WM_SETICON, ICON_SMALL, (LPARAM)icons_[icon]);
 	}
+	tick();
 	if (!IsWindowVisible(w_) || IsIconic(w_))
 		return;
 	canvas_.redraw();
@@ -295,7 +316,8 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 
 	// the orb
 	float cy = M + 62 - orb_cut / 2;
-	views::orb(p, {W / 2, cy}, 46 - orb_cut * 18 / 44, views::orb_state(m), GetTickCount64() / 1000.0);
+	views::orb(p, {W / 2, cy}, 46 - orb_cut * 18 / 44, views::orb_state(m),
+		   views::animations() ? GetTickCount64() / 1000.0 : 0.0);
 	float y = cy + 66 - orb_cut / 2;
 
 	// the profile
@@ -650,12 +672,9 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 		canvas_.redraw(); // the orb's glow
 		return 0;
 	case WM_SIZE:
-		if (wp == SIZE_MINIMIZED) {
-			KillTimer(w_, TIMER_ANIMATE);
+		tick();
+		if (wp == SIZE_MINIMIZED)
 			return 0;
-		}
-		if (IsWindowVisible(w_))
-			SetTimer(w_, TIMER_ANIMATE, 33, nullptr);
 		canvas_.resize();
 		return 0;
 	case WM_DPICHANGED: {
@@ -782,7 +801,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 	}
 	case WM_CLOSE:
 		ShowWindow(w_, SW_HIDE); // the tray icon stays
-		KillTimer(w_, TIMER_ANIMATE);
+		tick();
 		return 0;
 	}
 	return DefWindowProcW(w_, msg, wp, lp);

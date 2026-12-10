@@ -20,5 +20,6 @@ executable('uvpn-gui',
                          cpp.find_library('d3d11'), cpp.find_library('dxgi'),
                          cpp.find_library('dcomp'), cpp.find_library('dwrite'),
                          cpp.find_library('dwmapi'), cpp.find_library('uxtheme'),
-                         cpp.find_library('uiautomationcore'), cpp.find_library('oleaut32')],
+                         cpp.find_library('uiautomationcore'), cpp.find_library('oleaut32'),
+                         cpp.find_library('wtsapi32')],
   install             : true)
