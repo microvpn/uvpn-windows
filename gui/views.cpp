@@ -259,8 +259,11 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 		reveal_.clear();
 	}
 	scroll_ = std::max(0.0f, std::min(scroll_, content_ - visible));
-	if (peers.empty())
+	// no room: nothing shown, nothing to click
+	if (peers.empty() || visible < 1) {
+		hits_.clear();
 		return;
+	}
 	p.card(D2D1::RectF(area.left, area.top, area.right, area.top + std::min(content_, visible)));
 
 	hits_.clear();

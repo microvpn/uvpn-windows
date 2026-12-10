@@ -277,10 +277,21 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	buttons_.clear();
 	items_.clear();
 
+	// A window shorter than all this (a small screen) takes from the graph
+	// first, then from the orb; the peers get what is left, and scroll
+	float log_h = 46;
+	float graph_h = 150, graph_cut = 0, orb_cut = 0;
+	if (up) {
+		float need = M + 276 + 76 + graph_h + 22 + (m.peers.empty() ? 0 : 22 + views::PeerList::ROW) + log_h;
+		float shortfall = std::max(0.0f, need - sz.height);
+		graph_cut = std::min(shortfall, 80.0f);
+		orb_cut = std::min(shortfall - graph_cut, 44.0f);
+	}
+
 	// the orb
-	float cy = M + 62;
-	views::orb(p, {W / 2, cy}, 46, views::orb_state(m), GetTickCount64() / 1000.0);
-	float y = cy + 66;
+	float cy = M + 62 - orb_cut / 2;
+	views::orb(p, {W / 2, cy}, 46 - orb_cut * 18 / 44, views::orb_state(m), GetTickCount64() / 1000.0);
+	float y = cy + 66 - orb_cut / 2;
 
 	// the profile
 	std::string title;
@@ -377,16 +388,16 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 			       DWRITE_TEXT_ALIGNMENT_TRAILING);
 		}
 		y += 76;
-		views::graph(p, D2D1::RectF(M, y, W - M, y + 150), m, f);
+		float gh = graph_h - graph_cut;
+		views::graph(p, D2D1::RectF(M, y, W - M, y + gh), m, f);
 		item(a11y::Item::TEXT, "graph",
 		     "Traffic in the last 60 seconds: peak download " + format::rate(m.peak.rx) +
 			     ", peak upload " + format::rate(m.peak.tx),
-		     D2D1::RectF(M, y, W - M, y + 150), false);
-		y += 172;
+		     D2D1::RectF(M, y, W - M, y + gh), false);
+		y += gh + 22;
 	}
 
 	// the peers
-	float log_h = 46;
 	if (!m.peers.empty()) {
 		p.text("PEERS  " + std::to_string(m.peers_up()) + " / " + std::to_string(m.peers.size()) +
 			       " UP",
@@ -404,15 +415,19 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 			     " up" + (m.dns_block && up ? ", DNS outside the tunnel blocked" : ""),
 		     D2D1::RectF(M, y, W - M, y + 20), false);
 		y += 22;
-		list_.draw(p, D2D1::RectF(M, y, W - M, std::max(sz.height - log_h, y + views::PeerList::ROW)),
-			   m, f);
+		// never under the log; with no room for a row, the heading alone
+		float bottom = sz.height - log_h;
+		if (bottom - y < views::PeerList::ROW)
+			bottom = y;
+		list_.draw(p, D2D1::RectF(M, y, W - M, bottom), m, f);
 		for (auto &r : list_.rows())
-			item(a11y::Item::LIST_ITEM, "peer:" + r.name,
-			     r.summary, r.row);
+			item(a11y::Item::LIST_ITEM, "peer:" + r.name, r.summary, r.row);
 		want_ = y + list_.content_height() + log_h;
 	} else {
 		want_ = y + log_h - 12;
 	}
+	// what it would take uncut: on a taller screen it grows back
+	want_ += graph_cut + orb_cut;
 
 	// the log
 	D2D1_RECT_F lr = D2D1::RectF(W / 2 - 60, sz.height - 38, W / 2 + 60, sz.height - 10);
