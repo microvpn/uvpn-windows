@@ -120,26 +120,136 @@ OrbState orb_state(const model::Model &m)
 	return OrbState::idle;
 }
 
-void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t)
+namespace {
+
+constexpr double PI = 3.14159265358979323846;
+
+// A colour of full saturation at @hue (0..1 round the wheel), lightened by
+// @light (0: pure, 1: white)
+UINT32 hue_colour(double hue, double light = 0.25)
+{
+	hue -= floor(hue);
+	auto ch = [&](double n) {
+		double k = fmod(n + hue * 6, 6);
+		double v = 1 - std::max(0.0, std::min({k, 4 - k, 1.0}));
+		v = v + (1 - v) * light;
+		return (UINT32)std::lround(v * 255);
+	};
+	return ch(5) << 16 | ch(3) << 8 | ch(1);
+}
+
+// in, then out: slow, fast, slow
+double ease_in_out(double t)
+{
+	t = std::min(1.0, std::max(0.0, t));
+	return t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2;
+}
+
+} // namespace
+
+void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t, double egg)
 {
 	UINT32 edge = s == OrbState::connected ? col::ACCENT : s == OrbState::connecting ? col::WARN
 											: col::IDLE;
 	UINT32 core = s == OrbState::connected ? col::DOWNLOAD : s == OrbState::connecting ? col::UPLOAD
 											 : col::IDLE;
-	ComPtr<ID2D1PathGeometry> outer = p.diamond(c, r), inner = p.diamond(c, r * 0.43f);
-	if (!outer || !inner)
-		return;
-	// a glow, breathing; faster while connecting; none while idle
-	if (s != OrbState::idle) {
-		double speed = s == OrbState::connected ? 1.6 : 4.0;
-		float pulse = 0.5f + 0.5f * (float)sin(t * speed);
-		for (int i = 6; i >= 1; i--)
-			p.dc()->DrawGeometry(outer.Get(),
-					     p.brush(edge, 0.035f * (7 - i) * (0.6f + 0.4f * pulse)),
-					     r * (0.065f + i * 0.087f));
+	bool party = egg >= 0 && egg < 1;
+	// the egg: the colours run round the wheel, the edge and the core apart,
+	// coming back to the state's at the end
+	float flare = 0;
+	if (party) {
+		double hue = egg * 2.5 + 0.38; // from the logo's green
+		edge = hue_colour(hue);
+		core = hue_colour(hue + 0.5, 0.35);
+		flare = (float)sin(PI * egg);
 	}
-	p.dc()->DrawGeometry(outer.Get(), p.brush(edge, s == OrbState::idle ? 0.7f : 1), r * 0.076f);
-	p.dc()->FillGeometry(inner.Get(), p.brush(core, s == OrbState::idle ? 0.5f : 1));
+	D2D1_MATRIX_3X2_F was;
+	p.dc()->GetTransform(&was);
+	if (party && animations()) {
+		// two turns, slow, fast, slow; swelling and a little wobble
+		float turn = (float)(720 * ease_in_out(egg));
+		float swell = 1 + 0.22f * flare + 0.04f * (float)sin(egg * PI * 10) * flare;
+		p.dc()->SetTransform(D2D1::Matrix3x2F::Rotation(turn, c) *
+				     D2D1::Matrix3x2F::Scale(swell, swell, c) * was);
+	}
+	// the egg's halo: a soft light behind the orb, in its colour
+	if (party && flare > 0.01f) {
+		ComPtr<ID2D1GradientStopCollection> stops;
+		ComPtr<ID2D1RadialGradientBrush> halo;
+		D2D1_GRADIENT_STOP st[] = {{0, canvas::rgb(edge, 0.42f * flare)},
+					   {0.45f, canvas::rgb(edge, 0.16f * flare)},
+					   {1, canvas::rgb(edge, 0)}};
+		float hr = r * (1.6f + 0.8f * flare);
+		p.dc()->CreateGradientStopCollection(st, 3, &stops);
+		if (stops && SUCCEEDED(p.dc()->CreateRadialGradientBrush(
+				     D2D1::RadialGradientBrushProperties(c, {0, 0}, hr, hr), stops.Get(), &halo)))
+			p.dc()->FillEllipse(D2D1::Ellipse(c, hr, hr), halo.Get());
+	}
+	ComPtr<ID2D1PathGeometry> outer = p.diamond(c, r), inner = p.diamond(c, r * 0.43f);
+	if (outer && inner) {
+		// a glow, breathing; faster while connecting; none while idle (but
+		// for the egg)
+		if (s != OrbState::idle || party) {
+			double speed = s == OrbState::connected ? 1.6 : 4.0;
+			float pulse = 0.5f + 0.5f * (float)sin(t * speed);
+			for (int i = 6; i >= 1; i--)
+				p.dc()->DrawGeometry(outer.Get(),
+						     p.brush(edge, 0.035f * (7 - i) * (0.6f + 0.4f * pulse)),
+						     r * (0.065f + i * 0.087f));
+		}
+		p.dc()->DrawGeometry(outer.Get(),
+				     p.brush(edge, s == OrbState::idle && !party ? 0.7f : 1), r * 0.076f);
+		p.dc()->FillGeometry(inner.Get(), p.brush(core, s == OrbState::idle && !party ? 0.5f : 1));
+		// the core turns the other way, inside
+		if (party && animations()) {
+			D2D1_MATRIX_3X2_F now;
+			p.dc()->GetTransform(&now);
+			p.dc()->SetTransform(D2D1::Matrix3x2F::Rotation((float)(-1080 * ease_in_out(egg)), c) *
+					     now);
+			ComPtr<ID2D1PathGeometry> spark = p.diamond(c, r * 0.22f);
+			if (spark)
+				p.dc()->FillGeometry(spark.Get(), p.brush(0xffffff, 0.85f * flare));
+		}
+	}
+	p.dc()->SetTransform(was);
+}
+
+void sparks(Painter &p, D2D1_POINT_2F c, float r, double egg)
+{
+	if (egg < 0 || egg >= 1 || !animations())
+		return;
+	// a shockwave, early
+	if (egg < 0.35) {
+		double k = egg / 0.35;
+		float rr = r * (float)(1 + 2.2 * motion::ease(k));
+		p.dc()->DrawEllipse(D2D1::Ellipse(c, rr, rr), p.brush(hue_colour(0.38 + k, 0.5), 0.5f * (float)(1 - k)),
+				    2.5f * (float)(1 - k) + 0.5f);
+	}
+	// sparks: three arms of small diamonds, spiralling out, each with a
+	// short trail, fading as they go
+	constexpr int ARMS = 3, PER = 9;
+	for (int a = 0; a < ARMS; a++) {
+		for (int i = 0; i < PER; i++) {
+			double born = 0.04 + i * 0.055; // one after another
+			if (egg < born)
+				continue;
+			double life = std::min(1.0, (egg - born) / 0.55);
+			if (life >= 1)
+				continue;
+			for (int trail = 3; trail >= 0; trail--) {
+				double l = std::max(0.0, life - trail * 0.035);
+				double ang = a * 2 * PI / ARMS + i * 0.5 + l * 2.4 * PI;
+				float dist = r * (float)(0.6 + 2.4 * motion::ease(l));
+				D2D1_POINT_2F at = {c.x + dist * (float)cos(ang), c.y + dist * (float)sin(ang)};
+				float size = r * 0.14f * (float)(1 - 0.55 * l) * (trail ? 0.65f : 1);
+				float alpha = (float)((1 - l * l) * (trail ? 0.45 / trail : 1));
+				ComPtr<ID2D1PathGeometry> d = p.diamond(at, size);
+				if (d)
+					p.dc()->FillGeometry(d.Get(),
+							     p.brush(hue_colour(0.38 + a / 3.0 + l, 0.45), alpha));
+			}
+		}
+	}
 }
 
 // ---------------------------------------------------------------------

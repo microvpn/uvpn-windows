@@ -120,7 +120,9 @@ void Window::tick()
 	views::OrbState s = views::orb_state(*m_);
 	UINT ms = 0;
 	if (IsWindowVisible(w_) && !IsIconic(w_)) {
-		if (busy(GetTickCount64()))
+		if (egg(GetTickCount64()) >= 0)
+			ms = 16; // the egg, at 60
+		else if (busy(GetTickCount64()))
 			ms = 33; // whatever is on its way, at 30 frames a second
 		else if (s != views::OrbState::idle && views::animations())
 			ms = s == views::OrbState::connecting ? 33 : 66;
@@ -132,6 +134,25 @@ void Window::tick()
 	else
 		KillTimer(w_, TIMER_ANIMATE);
 	frame_ms_ = ms;
+}
+
+void Window::orb_click(D2D1_POINT_2F pt)
+{
+	float dx = pt.x - orb_at_.x, dy = pt.y - orb_at_.y;
+	// the diamond's square, near enough
+	if (!orb_r_ || fabsf(dx) + fabsf(dy) > orb_r_ * 1.15f) {
+		clicks_ = 0;
+		return;
+	}
+	uint64_t now = GetTickCount64();
+	clicks_ = now - clicked_at_ <= CLICK_GAP_MS ? clicks_ + 1 : 1;
+	clicked_at_ = now;
+	if (clicks_ >= 5 && egg(now) < 0) {
+		clicks_ = 0;
+		egg_at_ = now;
+		tick();
+		canvas_.redraw();
+	}
 }
 
 bool Window::busy(uint64_t now) const
@@ -362,8 +383,10 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 
 	// the orb
 	float cy = M + 62 - orb_cut / 2;
-	views::orb(p, {W / 2, cy}, 46 - orb_cut * 18 / 44, views::orb_state(m),
-		   views::animations() ? GetTickCount64() / 1000.0 : 0.0);
+	orb_at_ = {W / 2, cy};
+	orb_r_ = 46 - orb_cut * 18 / 44;
+	views::orb(p, orb_at_, orb_r_, views::orb_state(m),
+		   views::animations() ? GetTickCount64() / 1000.0 : 0.0, egg(GetTickCount64()));
 	float y = cy + 66 - orb_cut / 2;
 
 	// the profile
@@ -562,6 +585,9 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 				dc->DrawRoundedRectangle(D2D1::RoundedRect(r, radius, radius),
 							 p.brush(col::TEXT), 2);
 			}
+
+	// the egg's sparks, over it all
+	views::sparks(p, orb_at_, orb_r_, egg(GetTickCount64()));
 }
 
 void Window::item(a11y::Item::Role role, const std::string &key, const std::string &name,
@@ -812,6 +838,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 		}
 		break;
 	case WM_LBUTTONDOWN: {
+		orb_click(dips(lp));
 		const Button *b = button_at(dips(lp));
 		pressed_ = b ? key(*b) : "list";
 		SetCapture(w_);
@@ -834,6 +861,7 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 		return 0;
 	}
 	case WM_LBUTTONDBLCLK: {
+		orb_click(dips(lp)); // a fast second click comes as this
 		pressed_.clear(); // its button-up does nothing
 		SetCapture(w_);
 		// a profile: connect it

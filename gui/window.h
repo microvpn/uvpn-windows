@@ -122,6 +122,18 @@ private:
 	motion::Tween rx_, tx_;
 	uint64_t rated_at_ = 0, connected_at_ = 0;
 	bool was_up_ = false;
+	// the Easter egg: five clicks on the orb, each soon after the last
+	static constexpr uint64_t EGG_MS = 3200, CLICK_GAP_MS = 600;
+	D2D1_POINT_2F orb_at_ = {0, 0};
+	float orb_r_ = 0;
+	int clicks_ = 0;
+	uint64_t clicked_at_ = 0, egg_at_ = 0;
+	// a click at @pt: on the orb, counted
+	void orb_click(D2D1_POINT_2F pt);
+	double egg(uint64_t now) const
+	{
+		return egg_at_ && now < egg_at_ + EGG_MS ? (double)(now - egg_at_) / EGG_MS : -1;
+	}
 	std::string pressed_; // the button the mouse went down on: its key
 };
 

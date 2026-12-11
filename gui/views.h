@@ -58,7 +58,13 @@ OrbState orb_state(const model::Model &m);
 
 // Whether Windows may animate (Settings, Accessibility, Animation effects)
 bool animations();
-void orb(Painter &p, D2D1_POINT_2F centre, float radius, OrbState s, double t);
+// @egg: how far the Easter egg has come (0..1), or < 0 for none.  The orb
+// spins twice, swells, and runs through the colours; without animations
+// only the colours change
+void orb(Painter &p, D2D1_POINT_2F centre, float radius, OrbState s, double t, double egg = -1);
+// The egg's sparks, drawn over everything: a shockwave and small diamonds
+// spiralling out from the orb, fading
+void sparks(Painter &p, D2D1_POINT_2F centre, float radius, double egg);
 
 // The last minute of traffic, download over upload, scaled to its peak.
 // @phase (0..1): how far the next second has come since the last sample;
