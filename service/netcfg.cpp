@@ -18,9 +18,12 @@
 #include "netcfg.h"
 #include "setup.h"
 #include "util.h"
+#include "wayout.h"
 
 using util::narrow;
 using util::widen;
+using wayout::covers;
+using wayout::same_addr;
 
 namespace {
 
@@ -64,42 +67,6 @@ std::string addr_str(const SOCKADDR_INET &a)
 	else if (a.si_family == AF_INET6)
 		inet_ntop(AF_INET6, &a.Ipv6.sin6_addr, buf, sizeof(buf));
 	return buf;
-}
-
-bool same_addr(const SOCKADDR_INET &a, const SOCKADDR_INET &b)
-{
-	if (a.si_family != b.si_family)
-		return false;
-	if (a.si_family == AF_INET)
-		return a.Ipv4.sin_addr.s_addr == b.Ipv4.sin_addr.s_addr;
-	return !memcmp(&a.Ipv6.sin6_addr, &b.Ipv6.sin6_addr, sizeof(a.Ipv6.sin6_addr));
-}
-
-// Is @a in @net/@prefix?
-bool covers(const SOCKADDR_INET &net, int prefix, const SOCKADDR_INET &a)
-{
-	if (net.si_family != a.si_family)
-		return false;
-	const BYTE *n, *x;
-	int bits;
-	if (a.si_family == AF_INET) {
-		n = (const BYTE *)&net.Ipv4.sin_addr;
-		x = (const BYTE *)&a.Ipv4.sin_addr;
-		bits = 32;
-	} else {
-		n = (const BYTE *)&net.Ipv6.sin6_addr;
-		x = (const BYTE *)&a.Ipv6.sin6_addr;
-		bits = 128;
-	}
-	if (prefix < 0 || prefix > bits)
-		return false;
-	int full = prefix / 8, rest = prefix % 8;
-	if (memcmp(n, x, full))
-		return false;
-	if (!rest)
-		return true;
-	BYTE mask = (BYTE)(0xff << (8 - rest));
-	return (n[full] & mask) == (x[full] & mask);
 }
 
 bool nrpt_gpo()
@@ -580,36 +547,18 @@ bool NetConfig::route_outside(const SOCKADDR_INET &remote, MIB_IPFORWARD_ROW2 *b
 	MIB_IPFORWARD_TABLE2 *t;
 	if (GetIpForwardTable2(remote.si_family, &t) != NO_ERROR)
 		return false;
-	bool found = false;
-	ULONG best_metric = 0;
-	for (ULONG i = 0; i < t->NumEntries; i++) {
-		const MIB_IPFORWARD_ROW2 &r = t->Table[i];
-		if (r.InterfaceLuid.Value == luid_.Value || r.Loopback ||
-		    !covers(r.DestinationPrefix.Prefix, r.DestinationPrefix.PrefixLength, remote))
-			continue;
-		// nor one of our own host routes: what it is to be checked against
-		bool ours = false;
-		for (auto &b : bypass_)
-			ours |= b.InterfaceLuid.Value == r.InterfaceLuid.Value &&
-				b.DestinationPrefix.PrefixLength == r.DestinationPrefix.PrefixLength &&
-				same_addr(b.DestinationPrefix.Prefix, r.DestinationPrefix.Prefix);
-		if (ours)
-			continue;
+	auto iface = [](const NET_LUID &luid, ADDRESS_FAMILY family, wayout::Iface *i) {
 		MIB_IPINTERFACE_ROW ifr;
 		InitializeIpInterfaceEntry(&ifr);
-		ifr.Family = remote.si_family;
-		ifr.InterfaceLuid = r.InterfaceLuid;
-		if (GetIpInterfaceEntry(&ifr) != NO_ERROR || !ifr.Connected)
-			continue;
-		ULONG metric = r.Metric + ifr.Metric;
-		if (!found || r.DestinationPrefix.PrefixLength > best->DestinationPrefix.PrefixLength ||
-		    (r.DestinationPrefix.PrefixLength == best->DestinationPrefix.PrefixLength &&
-		     metric < best_metric)) {
-			*best = r;
-			best_metric = metric;
-			found = true;
-		}
-	}
+		ifr.Family = family;
+		ifr.InterfaceLuid = luid;
+		if (GetIpInterfaceEntry(&ifr) != NO_ERROR)
+			return false;
+		i->connected = ifr.Connected != FALSE;
+		i->metric = ifr.Metric;
+		return true;
+	};
+	bool found = wayout::best(t->Table, t->NumEntries, iface, luid_, bypass_, remote, best);
 	FreeMibTable(t);
 	return found;
 }
@@ -624,8 +573,7 @@ DWORD NetConfig::bypass_add(const SOCKADDR_INET &remote)
 	for (auto it = bypass_.begin(); it != bypass_.end(); ++it) {
 		if (!same_addr(it->DestinationPrefix.Prefix, remote))
 			continue;
-		if (!have_best || (it->InterfaceLuid.Value == best.InterfaceLuid.Value &&
-				   same_addr(it->NextHop, best.NextHop)))
+		if (!wayout::stale(*it, have_best ? &best : nullptr))
 			return NO_ERROR; // as it should be (or nothing better)
 		log_("uvpn-service: the way to server " + addr_str(remote) + " has changed (via " +
 		     addr_str(it->NextHop) + " before)");
@@ -639,7 +587,7 @@ DWORD NetConfig::bypass_add(const SOCKADDR_INET &remote)
 		     " outside the tunnel");
 		return ERROR_NETWORK_UNREACHABLE;
 	}
-	if (best.DestinationPrefix.PrefixLength == (remote.si_family == AF_INET6 ? 128 : 32))
+	if (!wayout::needs_host_route(best, remote))
 		return NO_ERROR; // a host route there already: not ours, leave it
 	MIB_IPFORWARD_ROW2 row;
 	InitializeIpForwardEntry(&row);

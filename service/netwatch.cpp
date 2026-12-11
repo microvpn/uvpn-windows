@@ -6,15 +6,15 @@
 
 #include "netwatch.h"
 
-bool NetWatch::start()
+bool NetWatch::start(bool watch)
 {
 	ev_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	quit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (!ev_ || !quit_)
 		return false;
-	if (NotifyRouteChange2(AF_UNSPEC, on_route, this, FALSE, &route_h_) != NO_ERROR ||
-	    NotifyUnicastIpAddressChange(AF_UNSPEC, on_addr, this, FALSE, &addr_h_) !=
-		    NO_ERROR) {
+	if (watch &&
+	    (NotifyRouteChange2(AF_UNSPEC, on_route, this, FALSE, &route_h_) != NO_ERROR ||
+	     NotifyUnicastIpAddressChange(AF_UNSPEC, on_addr, this, FALSE, &addr_h_) != NO_ERROR)) {
 		stop();
 		return false;
 	}
@@ -59,7 +59,7 @@ void NetWatch::note(const NET_LUID &luid, MIB_NOTIFICATION_TYPE t)
 	if (t == MibInitialNotification)
 		return;
 	ULONG64 ours = ignore_;
-	if (ours && luid.Value == ours)
+	if ((ours && luid.Value == ours) || !ev_)
 		return;
 	SetEvent(ev_);
 }
@@ -71,9 +71,9 @@ void NetWatch::run()
 		if (WaitForMultipleObjects(2, h, FALSE, INFINITE) != WAIT_OBJECT_0 + 1)
 			return;
 		// until a second passes with no change, or five in all
-		ULONGLONG until = GetTickCount64() + SETTLE_MAX_MS;
+		ULONGLONG until = GetTickCount64() + settle_max_ms_;
 		DWORD w;
-		while ((w = WaitForMultipleObjects(2, h, FALSE, SETTLE_MS)) == WAIT_OBJECT_0 + 1 &&
+		while ((w = WaitForMultipleObjects(2, h, FALSE, settle_ms_)) == WAIT_OBJECT_0 + 1 &&
 		       GetTickCount64() < until)
 			;
 		if (w == WAIT_OBJECT_0)

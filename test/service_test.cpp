@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // Unit tests for uvpn-service: what it takes from uvpn (Helper, which
-// assumes uvpn is compromised), from users (profiles and their names), and
-// the message format both use.  Run by "meson test".
+// assumes uvpn is compromised), from users (profiles and their names), the
+// message format both use, and how a server's way out of the machine
+// follows the network (wayout, NetWatch).  Run by "meson test".
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -10,15 +11,20 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
+#include <map>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "helper.h"
 #include "netops.h"
+#include "netwatch.h"
 #include "profiles.h"
 #include "proto.h"
+#include "wayout.h"
 
 using proto::Msg;
 
@@ -497,6 +503,234 @@ void test_check_profile()
 	CHECK_EQ(check_profile(std::string(MAX_PROFILE, '#')), "");
 }
 
+// ---------------------------------------------------------------------
+// wayout: a server's way out of the machine, from a route table
+
+SOCKADDR_INET ip(const char *s)
+{
+	SOCKADDR_INET a = {};
+	if (InetPtonA(AF_INET, s, &a.Ipv4.sin_addr) == 1)
+		a.si_family = AF_INET;
+	else if (InetPtonA(AF_INET6, s, &a.Ipv6.sin6_addr) == 1)
+		a.si_family = AF_INET6;
+	return a;
+}
+
+MIB_IPFORWARD_ROW2 route(ULONG64 luid, const char *dst, int len, const char *hop, ULONG metric = 0)
+{
+	MIB_IPFORWARD_ROW2 r = {};
+	r.InterfaceLuid.Value = luid;
+	r.DestinationPrefix.Prefix = ip(dst);
+	r.DestinationPrefix.PrefixLength = (UINT8)len;
+	r.NextHop = ip(hop);
+	r.Metric = metric;
+	return r;
+}
+
+// The machine: its interfaces (by LUID) and their state
+struct Ifaces {
+	std::map<ULONG64, wayout::Iface> by_luid;
+	wayout::IfaceOf of()
+	{
+		return [this](const NET_LUID &l, ADDRESS_FAMILY, wayout::Iface *i) {
+			auto it = by_luid.find(l.Value);
+			if (it == by_luid.end())
+				return false;
+			*i = it->second;
+			return true;
+		};
+	}
+	void set(ULONG64 luid, bool connected, ULONG metric = 25) { by_luid[luid] = {connected, metric}; }
+};
+
+constexpr ULONG64 WIFI = 1, LTE = 2, TUN = 9;
+const NET_LUID OURS = {TUN};
+
+std::string way(const std::vector<MIB_IPFORWARD_ROW2> &t, Ifaces &m,
+		const std::vector<MIB_IPFORWARD_ROW2> &own, const char *server)
+{
+	MIB_IPFORWARD_ROW2 b;
+	if (!wayout::best(t.data(), (ULONG)t.size(), m.of(), OURS, own, ip(server), &b))
+		return "none";
+	return std::to_string(b.InterfaceLuid.Value) + " " + str(b.DestinationPrefix.Prefix) + "/" +
+	       std::to_string(b.DestinationPrefix.PrefixLength) + " via " + str(b.NextHop);
+}
+
+void test_wayout_covers()
+{
+	using wayout::covers;
+	CHECK(covers(ip("0.0.0.0"), 0, ip("34.241.94.77")));
+	CHECK(covers(ip("172.20.0.0"), 20, ip("172.20.15.255")));
+	CHECK(!covers(ip("172.20.0.0"), 20, ip("172.20.16.1")));
+	CHECK(covers(ip("34.241.94.77"), 32, ip("34.241.94.77")));
+	CHECK(!covers(ip("34.241.94.77"), 33, ip("34.241.94.77"))); // no such prefix
+	CHECK(!covers(ip("::"), 0, ip("34.241.94.77")));             // another family
+	CHECK(covers(ip("2001:db8::"), 32, ip("2001:db8:1::5")));
+	CHECK(!covers(ip("2001:db8::"), 33, ip("2001:db8:8000::1")));
+	CHECK(wayout::same_addr(ip("10.0.0.1"), ip("10.0.0.1")));
+	CHECK(!wayout::same_addr(ip("10.0.0.1"), ip("::ffff:10.0.0.1")));
+}
+
+// A full tunnel at the office: Wi-Fi's default route, our half routes, and
+// the host route we keep to the server
+void test_wayout_office()
+{
+	Ifaces m;
+	m.set(WIFI, true);
+	m.set(TUN, true, 5);
+	auto host = route(WIFI, "34.241.94.77", 32, "192.168.1.1");
+	std::vector<MIB_IPFORWARD_ROW2> t = {
+		route(WIFI, "0.0.0.0", 0, "192.168.1.1"), route(TUN, "0.0.0.0", 1, "10.90.0.1"),
+		route(TUN, "128.0.0.0", 1, "10.90.0.1"), host};
+	// ours ignored (what is to be checked), the tunnel's too: Wi-Fi's default
+	CHECK_EQ(way(t, m, {host}, "34.241.94.77"), "1 0.0.0.0/0 via 192.168.1.1");
+	MIB_IPFORWARD_ROW2 b;
+	CHECK(wayout::best(t.data(), (ULONG)t.size(), m.of(), OURS, {host}, ip("34.241.94.77"), &b));
+	CHECK(!wayout::stale(host, &b)); // the same way: keep it
+	CHECK(wayout::needs_host_route(b, ip("34.241.94.77")));
+	// without knowing it is ours, our host route is the way (and not ours to make)
+	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "1 34.241.94.77/32 via 192.168.1.1");
+	CHECK(wayout::best(t.data(), (ULONG)t.size(), m.of(), OURS, {}, ip("34.241.94.77"), &b));
+	CHECK(!wayout::needs_host_route(b, ip("34.241.94.77")));
+}
+
+// Office Wi-Fi to a phone's hotspot: on the same adapter (another gateway),
+// or on another adapter (the Wi-Fi gone)
+void test_wayout_roam()
+{
+	auto host = route(WIFI, "34.241.94.77", 32, "192.168.1.1");
+	auto half0 = route(TUN, "0.0.0.0", 1, "10.90.0.1");
+	auto half1 = route(TUN, "128.0.0.0", 1, "10.90.0.1");
+	MIB_IPFORWARD_ROW2 b;
+
+	Ifaces same;
+	same.set(WIFI, true);
+	same.set(TUN, true, 5);
+	std::vector<MIB_IPFORWARD_ROW2> t = {route(WIFI, "0.0.0.0", 0, "172.20.10.1"), half0, half1, host};
+	CHECK_EQ(way(t, same, {host}, "34.241.94.77"), "1 0.0.0.0/0 via 172.20.10.1");
+	CHECK(wayout::best(t.data(), (ULONG)t.size(), same.of(), OURS, {host}, ip("34.241.94.77"), &b));
+	CHECK(wayout::stale(host, &b)); // another gateway: move it
+
+	Ifaces other;
+	other.set(WIFI, false);
+	other.set(LTE, true, 35);
+	other.set(TUN, true, 5);
+	t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1"), route(LTE, "0.0.0.0", 0, "172.20.10.1"), half0,
+	     half1, host};
+	CHECK_EQ(way(t, other, {host}, "34.241.94.77"), "2 0.0.0.0/0 via 172.20.10.1");
+	CHECK(wayout::best(t.data(), (ULONG)t.size(), other.of(), OURS, {host}, ip("34.241.94.77"), &b));
+	CHECK(wayout::stale(host, &b)); // another adapter: move it
+
+	// no network yet: never the tunnel, nor our stale route; ours is kept
+	t = {half0, half1, host};
+	CHECK_EQ(way(t, other, {host}, "34.241.94.77"), "none");
+	CHECK(!wayout::stale(host, nullptr));
+}
+
+void test_wayout_choice()
+{
+	Ifaces m;
+	m.set(WIFI, true, 25);
+	m.set(LTE, true, 35);
+	// the longest prefix first, whatever the metric
+	std::vector<MIB_IPFORWARD_ROW2> t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1", 0),
+					     route(LTE, "34.0.0.0", 8, "172.20.10.1", 500)};
+	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "2 34.0.0.0/8 via 172.20.10.1");
+	// then the lowest metric, the route's and its interface's
+	t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1", 20), route(LTE, "0.0.0.0", 0, "172.20.10.1", 0)};
+	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "2 0.0.0.0/0 via 172.20.10.1"); // 35 < 45
+	t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1", 0), route(LTE, "0.0.0.0", 0, "172.20.10.1", 0)};
+	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "1 0.0.0.0/0 via 192.168.1.1"); // 25 < 35
+	// routes that do not cover it, loopback, interfaces Windows does not know
+	auto lo = route(WIFI, "34.241.94.77", 32, "0.0.0.0");
+	lo.Loopback = TRUE;
+	t = {route(WIFI, "10.0.0.0", 8, "192.168.1.1"), lo, route(7, "0.0.0.0", 0, "10.1.1.1"),
+	     route(LTE, "0.0.0.0", 0, "172.20.10.1")};
+	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "2 0.0.0.0/0 via 172.20.10.1");
+	// a disconnected interface is no way out
+	m.set(LTE, false);
+	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "none");
+	// only an own route of the same interface and prefix is ours
+	m.set(LTE, true);
+	auto ours_wifi = route(WIFI, "34.241.94.77", 32, "192.168.1.1");
+	t = {route(LTE, "34.241.94.77", 32, "172.20.10.1"), ours_wifi};
+	CHECK_EQ(way(t, m, {ours_wifi}, "34.241.94.77"), "2 34.241.94.77/32 via 172.20.10.1");
+	// IPv6
+	t = {route(WIFI, "::", 0, "fe80::1"), route(TUN, "::", 1, "fd90::1"),
+	     route(TUN, "8000::", 1, "fd90::1")};
+	CHECK_EQ(way(t, m, {}, "2001:db8::5"), "1 ::/0 via fe80::1");
+	MIB_IPFORWARD_ROW2 b = route(WIFI, "2001:db8::5", 128, "fe80::1");
+	CHECK(!wayout::needs_host_route(b, ip("2001:db8::5")));
+	b.DestinationPrefix.PrefixLength = 32; // a /32 is no IPv6 host route
+	CHECK(wayout::needs_host_route(b, ip("2001:db8::5")));
+}
+
+// ---------------------------------------------------------------------
+// NetWatch: changes, settled, become one call; ours are not the network's
+
+bool wait_for(const std::atomic<int> &n, int want, DWORD ms)
+{
+	for (ULONGLONG end = GetTickCount64() + ms; GetTickCount64() < end; Sleep(5))
+		if (n >= want)
+			return true;
+	return n >= want;
+}
+
+void test_netwatch()
+{
+	const NET_LUID wifi = {WIFI}, tun = {TUN};
+	std::atomic<int> n{0};
+	NetWatch w([&] { n++; }, 50, 300); // settle 50 ms, 300 at most
+	CHECK(w.start(false));
+
+	w.note(wifi, MibAddInstance);
+	CHECK(wait_for(n, 1, 1000));
+	Sleep(150);
+	CHECK(n == 1); // once
+
+	// a burst is one change
+	for (int i = 0; i < 5; i++) {
+		w.note(wifi, i % 2 ? MibDeleteInstance : MibParameterNotification);
+		Sleep(10);
+	}
+	CHECK(wait_for(n, 2, 1000));
+	Sleep(150);
+	CHECK(n == 2);
+
+	// changes that never stop are still told of, every 300 ms at most
+	ULONGLONG end = GetTickCount64() + 800;
+	while (GetTickCount64() < end) {
+		w.note(wifi, MibParameterNotification);
+		Sleep(10);
+	}
+	CHECK(n >= 3);
+	CHECK(wait_for(n, 4, 1000));
+	Sleep(150);
+	int settled = n;
+
+	// our adapter's changes, and the first notification, are not the network's
+	w.ignore(tun);
+	w.note(tun, MibAddInstance);
+	w.note(wifi, MibInitialNotification);
+	Sleep(200);
+	CHECK(n == settled);
+	w.note(wifi, MibAddInstance); // others still are
+	CHECK(wait_for(n, settled + 1, 1000));
+	Sleep(150);
+
+	// stopped while waiting: no call, and no hang
+	settled = n;
+	w.note(wifi, MibAddInstance);
+	ULONGLONG t0 = GetTickCount64();
+	w.stop();
+	CHECK(GetTickCount64() - t0 < 1000);
+	Sleep(150);
+	CHECK(n == settled);
+	w.note(wifi, MibAddInstance); // after stop(): nothing
+	Sleep(100);
+	CHECK(n == settled);
+}
+
 } // namespace
 
 int main()
@@ -511,6 +745,11 @@ int main()
 	test_helper_notices();
 	test_valid_name();
 	test_check_profile();
+	test_wayout_covers();
+	test_wayout_office();
+	test_wayout_roam();
+	test_wayout_choice();
+	test_netwatch();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

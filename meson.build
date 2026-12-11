@@ -57,7 +57,8 @@ executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
   'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.cpp',
-  'service/helper.cpp', 'service/wfp.cpp', 'service/netwatch.cpp', service_res,
+  'service/helper.cpp', 'service/wfp.cpp', 'service/netwatch.cpp', 'service/wayout.cpp',
+  service_res,
   include_directories : common_inc,
   cpp_args            : win_args,
   dependencies        : [cpp.find_library('setupapi'), cpp.find_library('newdev'),
@@ -68,13 +69,15 @@ executable('uvpn-service',
   install             : true)
 
 # The service's unit tests: Helper (with a stand-in for NetConfig), profiles,
-# the message format
+# the message format, the way out to a server and the network watcher
 test('service', executable('uvpn-service-test',
   'test/service_test.cpp', 'service/helper.cpp', 'service/profiles.cpp',
+  'service/wayout.cpp', 'service/netwatch.cpp',
   include_directories : [common_inc, include_directories('service')],
   cpp_args            : win_args,
   dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
-                         cpp.find_library('shell32'), cpp.find_library('ws2_32')]))
+                         cpp.find_library('shell32'), cpp.find_library('ws2_32'),
+                         cpp.find_library('iphlpapi')]))
 
 # The GUI's model (the status parsed, rates, peaks, the graph) and what it
 # says of it
