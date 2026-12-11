@@ -78,6 +78,11 @@ public:
 
 	bool has_route(const SOCKADDR_INET &dst, int prefix) const;
 
+	// Our adapter, while a session has it (begin())
+	NET_LUID luid() const { return luid_; }
+	// The system's network changed: each server's host route follows it
+	void network_changed() { keep_servers_out(); }
+
 	// For the status: is a redirect in force for the server at @remote (an
 	// address, as notice-connected has it)?  The DNS set for a server name
 	// (null if none), and whether DNS outside the tunnel is blocked

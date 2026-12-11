@@ -27,6 +27,7 @@
 #include "caller.h"
 #include "launch.h"
 #include "netcfg.h"
+#include "netwatch.h"
 #include "proto.h"
 
 class Session {
@@ -82,6 +83,8 @@ private:
 	void update_state_locked();
 	void send_locked(const std::string &msg);
 	void end_locked();
+	// NetWatch: the servers' host routes follow the network
+	void network_changed();
 
 	void channel(HANDLE chan, uint64_t epoch);
 	void reader(HANDLE rd, uint64_t epoch);
@@ -120,4 +123,5 @@ private:
 	unsigned refused_ = 0;    // uvpn's requests refused this session
 	// called with mu_ held, as are all of net_'s methods
 	NetConfig net_{[this](const std::string &l) { append_locked(l); }};
+	NetWatch watch_{[this] { network_changed(); }};
 };

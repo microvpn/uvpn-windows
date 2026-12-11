@@ -57,6 +57,10 @@ void Session::init()
 {
 	std::lock_guard<std::mutex> l(mu_);
 	net_.wipe_stale(setup::adapter_guid());
+	if (!watch_.start())
+		append_locked("uvpn-service: cannot watch the network: " +
+			      util::win_error(GetLastError()) +
+			      "; uvpn finds a change only when its server times out");
 }
 
 Msg Session::status(const Caller &c)
@@ -193,6 +197,7 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	// used it) before uvpn configures it
 	t0 = GetTickCount64();
 	net_.begin(guid);
+	watch_.ignore(net_.luid());
 	ULONGLONG t_net = GetTickCount64() - t0;
 	u.resume();
 	started_ = GetTickCount64();
@@ -290,6 +295,7 @@ void Session::stop_waiting()
 
 void Session::shutdown()
 {
+	watch_.stop();
 	disconnect(Caller::service());
 	for (int i = 0; i < (int)(STOP_WAIT_MS / 100) + 20; i++) {
 		{
@@ -499,6 +505,18 @@ void Session::send_locked(const std::string &msg)
 			TerminateJobObject(uvpn_.job, 1);
 		}
 	}
+}
+
+// Routes or addresses outside our adapter changed, and settled: each
+// server's host route moves to the new way out (another network, another
+// gateway).  uvpn is not told: the driver sends from the new address once
+// the old one fails, and the server follows; only the host route, without
+// which the tunnel would carry its own packets, is ours to fix.
+void Session::network_changed()
+{
+	std::lock_guard<std::mutex> l(mu_);
+	if (state_ != State::disconnected)
+		net_.network_changed(); // logs what it moves
 }
 
 // The session is over: uvpn has exited.  Undo everything done for it.
