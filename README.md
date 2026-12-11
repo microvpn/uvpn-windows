@@ -70,8 +70,9 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   server (its domains, or all names). While a full tunnel and DNS for all
   names are in force, DNS (TCP and UDP port 53) is blocked on every other
   interface with WFP filters (`service/wfp.cpp`), so applications that send
-  their own queries cannot leak them outside the tunnel either; uvpn ignores
-  `block-outside-dns`, which this makes unnecessary. Only the session's
+  their own queries cannot leak them outside the tunnel either. A server
+  that pushes `block-outside-dns` gets the same block when its DNS is for
+  all names, even without a full tunnel. Only the session's
   adapter, never the default route outside redirect, gateways only on the
   tunnel, limits on everything. All of it is undone when uvpn exits, crashes
   or closes the channel, and what a crashed service left when it starts
@@ -88,6 +89,10 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   FILE`, `auth-user-pass FILE`, `config`) and the ones the service sets
   (`helper`, `config-handle`, `dco-handle`) are refused; `dev tun` is
   accepted, as uvpn runs on the service's adapter anyway, `dev tap` is not.
+  uvpn's TLS key exchange is post-quantum (ML-KEM) only by default: for a
+  server without ML-KEM, put `tls-groups X25519` in its settings, or the
+  handshake times out. A server without a `tls-crypt` or `tls-crypt-v2` key
+  also needs `no-tls-crypt`.
 
 **GUI** (`uvpn-gui`). A tray icon and one window, no privileges. The window
 shows the connection and the one thing to do about it (Connect, Cancel,

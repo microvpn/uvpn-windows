@@ -1,8 +1,8 @@
 [submodule "subprojects/libdco"]
 	path = subprojects/libdco
 	url = https://github.com/lstipakov/libdco.git
-	branch = windows-backend
+	branch = dco-win-series
 [submodule "subprojects/uvpn"]
 	path = subprojects/uvpn
 	url = https://github.com/lstipakov/uvpn.git
-	branch = windows
+	branch = windows-port
