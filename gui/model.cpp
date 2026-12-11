@@ -251,8 +251,10 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 		rx += p.rx;
 		tx += p.tx;
 		for (auto &o : old)
-			if (o.name == p.name && o.state == "up")
+			if (o.name == p.name && o.state == "up") {
 				p.rate = o.rate;
+				p.rated = o.rated;
+			}
 	}
 
 	// a session starts over: a new graph
@@ -262,8 +264,11 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 		seen_.clear();
 		sample_at_ = 0;
 		rate = peak = Rate{};
-		for (auto &p : peers)
+		rated = false;
+		for (auto &p : peers) {
 			p.rate = Rate{};
+			p.rated = false;
+		}
 	}
 	if (!idle)
 		sample(now_ms);
@@ -280,10 +285,12 @@ void Model::sample(uint64_t now_ms)
 	if (sample_at_ && now_ms - sample_at_ < 1000)
 		return;
 	rate = Rate{};
+	rated = false;
 	std::vector<Seen> seen;
 	for (auto &p : peers) {
 		if (p.state != "up") {
 			p.rate = Rate{};
+			p.rated = false;
 			continue;
 		}
 		uint64_t at = now_ms - std::min<uint64_t>(p.stats_age > 0 ? p.stats_age : 0, now_ms);
@@ -292,10 +299,11 @@ void Model::sample(uint64_t now_ms)
 			if (o.name == p.name)
 				s = &o;
 		// a peer not up at the last sample started from 0 since then
-		Seen zero{p.name, 0, 0, sample_at_};
+		Seen zero{p.name, 0, 0, sample_at_, false};
 		if (!s) {
 			if (!sample_at_) {
 				p.rate = Rate{};
+				p.rated = false;
 				seen.push_back({p.name, p.rx, p.tx, at});
 				continue;
 			}
@@ -308,6 +316,8 @@ void Model::sample(uint64_t now_ms)
 			// counters that went back: it came up again, from 0
 			p.rate.rx = (p.rx >= s->rx ? p.rx - s->rx : p.rx) / secs;
 			p.rate.tx = (p.tx >= s->tx ? p.tx - s->tx : p.tx) / secs;
+			// against a reading of uvpn's, not the 0 it came up from
+			p.rated = s->real;
 			seen.push_back({p.name, p.rx, p.tx, at});
 		} else {
 			if (now_ms - s->at > STALE_MS)
@@ -316,6 +326,7 @@ void Model::sample(uint64_t now_ms)
 		}
 		rate.rx += p.rate.rx;
 		rate.tx += p.rate.tx;
+		rated |= p.rated;
 	}
 	seen_ = std::move(seen);
 	if (sample_at_) {

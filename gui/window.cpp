@@ -104,7 +104,7 @@ void Window::show()
 {
 	if (!IsWindowVisible(w_)) {
 		canvas_.redraw(); // measured before it shows
-		fit();
+		fit(true);
 	}
 	ShowWindow(w_, IsIconic(w_) ? SW_RESTORE : SW_SHOW);
 	SetForegroundWindow(w_);
@@ -119,9 +119,12 @@ void Window::tick()
 {
 	views::OrbState s = views::orb_state(*m_);
 	UINT ms = 0;
-	if (IsWindowVisible(w_) && !IsIconic(w_) && s != views::OrbState::idle &&
-	    views::animations())
-		ms = s == views::OrbState::connecting ? 33 : 66;
+	if (IsWindowVisible(w_) && !IsIconic(w_)) {
+		if (busy(GetTickCount64()))
+			ms = 33; // whatever is on its way, at 30 frames a second
+		else if (s != views::OrbState::idle && views::animations())
+			ms = s == views::OrbState::connecting ? 33 : 66;
+	}
 	if (ms == frame_ms_)
 		return;
 	if (ms)
@@ -129,6 +132,17 @@ void Window::tick()
 	else
 		KillTimer(w_, TIMER_ANIMATE);
 	frame_ms_ = ms;
+}
+
+bool Window::busy(uint64_t now) const
+{
+	if (settle_.waiting(now) || resize_.on)
+		return true;
+	if (!views::animations())
+		return false;
+	return list_.moving(now) || rx_.moving(now) || tx_.moving(now) ||
+	       (rated_at_ && now < rated_at_ + FADE_MS) ||
+	       (connected_at_ && now < connected_at_ + FADE_MS);
 }
 
 void Window::changed()
@@ -145,6 +159,7 @@ void Window::changed()
 		return;
 	canvas_.redraw();
 	fit();
+	tick(); // again: the change may have set something on its way
 	// a screen reader says the new state
 	for (auto &i : items_)
 		if (i.key == "state" && i.name != spoken_) {
@@ -244,25 +259,56 @@ std::string Window::profile() const
 
 // The height to what it shows: when that changes, unless the user chose a
 // height (until the peers change); within the monitor's work area
-void Window::fit()
+void Window::fit(bool at_once)
 {
 	if (m_->peers.size() != fitted_) {
 		fitted_ = m_->peers.size();
 		user_sized_ = false;
 	}
-	if (user_sized_ || moving_ || want_ <= 0)
+	if (user_sized_ || moving_ || want_ <= 0) {
+		resize_.on = false;
 		return;
+	}
+	uint64_t now = GetTickCount64();
 	RECT wr;
 	GetWindowRect(w_, &wr);
 	SIZE s = outer(w_, WIDTH, std::max(want_, MIN_HEIGHT));
 	MONITORINFO mi = {sizeof(mi)};
 	GetMonitorInfoW(MonitorFromWindow(w_, MONITOR_DEFAULTTONEAREST), &mi);
 	// at most the screen's height: then it scrolls
-	int h = std::min((int)s.cy, (int)(mi.rcWork.bottom - mi.rcWork.top));
-	if (abs((wr.bottom - wr.top) - h) <= 1)
+	int want = std::min((int)s.cy, (int)(mi.rcWork.bottom - mi.rcWork.top));
+	auto place = [&](int h) {
+		if (abs((wr.bottom - wr.top) - h) <= 1)
+			return;
+		int top = std::max((int)mi.rcWork.top,
+				   std::min((int)wr.top, (int)mi.rcWork.bottom - h));
+		SetWindowPos(w_, nullptr, wr.left, top, s.cx, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	};
+	// hidden, or asked: as it is now
+	if (at_once || !IsWindowVisible(w_)) {
+		settle_.set(want, now);
+		resize_.on = false;
+		place(want);
 		return;
-	int top = std::max((int)mi.rcWork.top, std::min((int)wr.top, (int)mi.rcWork.bottom - h));
-	SetWindowPos(w_, nullptr, wr.left, top, s.cx, h, SWP_NOZORDER | SWP_NOACTIVATE);
+	}
+	// what it shows still changing (rows coming in, opening): wait until
+	// it holds still, then go there in one move
+	settle_.set(want, now);
+	double settled;
+	if (settle_.settled(now, &settled) && (int)settled != (resize_.on ? resize_.to : wr.bottom - wr.top)) {
+		if (!views::animations()) {
+			resize_.on = false;
+			place((int)settled);
+			return;
+		}
+		resize_ = {wr.bottom - wr.top, (int)settled, now, true};
+	}
+	if (resize_.on) {
+		double k = motion::progress(resize_.at, RESIZE_MS, now);
+		place(resize_.from + (int)std::lround((resize_.to - resize_.from) * k));
+		if (k >= 1)
+			resize_.on = false;
+	}
 }
 
 // ---------------------------------------------------------------------
@@ -389,8 +435,27 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	if (idle && m.service_up && !m.profiles.empty())
 		y = profiles(p, y, W);
 
-	// the traffic, while connected
+	// the traffic, while connected: it fades in, its rates roll to each new
+	// value, and say "-" until there are two readings to measure them by
+	uint64_t now = GetTickCount64();
+	bool animate = views::animations();
+	if (up && !was_up_)
+		connected_at_ = animate ? now : 0;
+	was_up_ = up;
+	if (!m.rated)
+		rated_at_ = 0;
+	else if (!rated_at_)
+		rated_at_ = animate ? now : 1; // 1: long ago, no fade
+	rx_.set(m.rate.rx, now, animate && m.rated);
+	tx_.set(m.rate.tx, now, animate && m.rated);
 	if (up) {
+		float shown = connected_at_ ? (float)motion::progress(connected_at_, FADE_MS, now) : 1;
+		if (shown < 1)
+			dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr,
+							     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+							     D2D1::IdentityMatrix(), shown),
+				      nullptr);
+		float rated = rated_at_ ? (float)motion::progress(rated_at_, FADE_MS, now) : 0;
 		float half = (cw - 12) / 2;
 		struct {
 			const char *label;
@@ -398,30 +463,41 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 			double rate;
 			uint64_t total;
 			float x;
-		} tiles[] = {{"DOWNLOAD", col::DOWNLOAD, m.rate.rx, m.rx, M},
-			     {"UPLOAD", col::UPLOAD, m.rate.tx, m.tx, M + half + 12}};
+		} tiles[] = {{"DOWNLOAD", col::DOWNLOAD, rx_.value(now), m.rx, M},
+			     {"UPLOAD", col::UPLOAD, tx_.value(now), m.tx, M + half + 12}};
 		for (auto &t : tiles) {
 			p.card(D2D1::RectF(t.x, y, t.x + half, y + 64));
 			std::string what = t.c == col::DOWNLOAD ? "Download " : "Upload ";
 			item(a11y::Item::TEXT, t.c == col::DOWNLOAD ? "download" : "upload",
-			     what + format::rate(t.rate) + ", " + format::bytes(t.total) + " this session",
+			     what + (m.rated ? format::rate(t.c == col::DOWNLOAD ? m.rate.rx : m.rate.tx)
+					     : std::string("measuring")) +
+				     ", " + format::bytes(t.total) + " this session",
 			     D2D1::RectF(t.x, y, t.x + half, y + 64), false);
 			p.text(t.label, f.label.Get(), D2D1::RectF(t.x + 14, y + 10, t.x + half, y + 30), t.c,
 			       0.9f);
-			p.text(format::rate(t.rate), f.heading.Get(),
-			       D2D1::RectF(t.x + 14, y + 26, t.x + half, y + 60), col::TEXT);
+			D2D1_RECT_F vr = D2D1::RectF(t.x + 14, y + 26, t.x + half, y + 60);
+			if (rated < 1)
+				p.text("\xe2\x80\x93", f.heading.Get(), vr, col::TEXT_DIM, 1 - rated);
+			if (rated > 0)
+				p.text(format::rate(t.rate), f.heading.Get(), vr, col::TEXT, rated);
 			p.text(format::bytes(t.total), f.body.Get(),
 			       D2D1::RectF(t.x + 14, y + 30, t.x + half - 14, y + 60), col::TEXT_DIM, 1,
 			       DWRITE_TEXT_ALIGNMENT_TRAILING);
 		}
 		y += 76;
 		float gh = graph_h - graph_cut;
-		views::graph(p, D2D1::RectF(M, y, W - M, y + gh), m, f);
+		// it scrolls on between samples
+		double phase = animate && m.sampled_at() && now > m.sampled_at()
+				       ? (now - m.sampled_at()) / 1000.0
+				       : 0;
+		views::graph(p, D2D1::RectF(M, y, W - M, y + gh), m, f, phase);
 		item(a11y::Item::TEXT, "graph",
 		     "Traffic in the last 60 seconds: peak download " + format::rate(m.peak.rx) +
 			     ", peak upload " + format::rate(m.peak.tx),
 		     D2D1::RectF(M, y, W - M, y + gh), false);
 		y += gh + 22;
+		if (shown < 1)
+			dc->PopLayer();
 	}
 
 	// the peers
@@ -446,7 +522,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		float bottom = sz.height - log_h;
 		if (bottom - y < views::PeerList::ROW)
 			bottom = y;
-		list_.draw(p, D2D1::RectF(M, y, W - M, bottom), m, f);
+		list_.draw(p, D2D1::RectF(M, y, W - M, bottom), m, f, now);
 		for (auto &r : list_.rows())
 			item(a11y::Item::LIST_ITEM, "peer:" + r.name, r.summary, r.row);
 		want_ = y + list_.content_height() + log_h;
@@ -669,7 +745,9 @@ LRESULT Window::handle(UINT msg, WPARAM wp, LPARAM lp)
 		fonts_.create(canvas_);
 		return 0;
 	case WM_TIMER:
-		canvas_.redraw(); // the orb's glow
+		canvas_.redraw(); // the orb's glow, and what is on its way
+		fit();
+		tick();             // slower again once nothing moves
 		return 0;
 	case WM_SIZE:
 		tick();

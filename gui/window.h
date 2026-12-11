@@ -64,9 +64,14 @@ private:
 	static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
 	LRESULT handle(UINT msg, WPARAM wp, LPARAM lp);
 	void draw(ID2D1DeviceContext *dc, D2D1_SIZE_F size);
-	void fit();
-	// the animation timer, at the rate the orb needs, or none (idle, hidden)
+	// The height to what it shows, once that has held still for a moment,
+	// in a short animated resize; @at_once: now, as it is
+	void fit(bool at_once = false);
+	// the animation timer, at the rate the orb and what moves need, or none
+	// (idle, hidden)
 	void tick();
+	// something is on its way: a number, a row, a fade, the height
+	bool busy(uint64_t now) const;
 	void press(Button b);
 	// step through the profiles (+1, -1)
 	void select(int step);
@@ -103,6 +108,20 @@ private:
 	float want_ = 0;            // the height that shows it all, DIPs
 	size_t fitted_ = (size_t)-1; // the peer count it was fitted to
 	bool user_sized_ = false, sizing_ = false, moving_ = false;
+	// the height, debounced, and the resize under way to it (ours: not the
+	// user's, so it never turns fitting off)
+	motion::Settle settle_;
+	struct {
+		int from = 0, to = 0;
+		uint64_t at = 0;
+		bool on = false;
+	} resize_;
+	static constexpr uint64_t RESIZE_MS = 200, FADE_MS = 300;
+	// the traffic tiles: rates rolling to the measured ones, which fade in;
+	// the tiles and the graph fade in when the session connects
+	motion::Tween rx_, tx_;
+	uint64_t rated_at_ = 0, connected_at_ = 0;
+	bool was_up_ = false;
 	std::string pressed_; // the button the mouse went down on: its key
 };
 

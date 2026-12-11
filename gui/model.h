@@ -33,6 +33,9 @@ struct Peer {
 	std::vector<std::string> dns, domains; // no domains: for all names
 	std::vector<std::string> routes;       // "10.20.0.0/16": routed to it
 	Rate rate;
+	// rate is measured: two of uvpn's readings of the counters, not one
+	// against nothing.  Until then a GUI says it is measuring, not 0
+	bool rated = false;
 };
 
 // One peer field of the status: "name key=value key=value"
@@ -71,6 +74,11 @@ public:
 	// oldest first, one a second; peak: the most of each in it
 	std::deque<Rate> history;
 	Rate peak;
+	bool rated = false; // a peer's rate is measured
+
+	// when the last sample was taken (the clock of update()); 0: none.  The
+	// graph scrolls by the time since
+	uint64_t sampled_at() const { return sample_at_; }
 
 	int peers_up() const;
 
@@ -82,6 +90,7 @@ private:
 	struct Seen {
 		std::string name;
 		uint64_t rx, tx, at;
+		bool real = true; // uvpn's reading; false: the 0 it came up from
 	};
 	std::vector<Seen> seen_;
 	uint64_t sample_at_ = 0; // 0: none yet

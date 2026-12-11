@@ -10,12 +10,14 @@
 
 #include <wrl/client.h>
 
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "canvas.h"
 #include "model.h"
+#include "motion.h"
 
 namespace views {
 
@@ -58,8 +60,11 @@ OrbState orb_state(const model::Model &m);
 bool animations();
 void orb(Painter &p, D2D1_POINT_2F centre, float radius, OrbState s, double t);
 
-// The last minute of traffic, download over upload, scaled to its peak
-void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f);
+// The last minute of traffic, download over upload, scaled to its peak.
+// @phase (0..1): how far the next second has come since the last sample;
+// the plot scrolls left by as much, so it moves on all the time, not in
+// steps
+void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f, double phase = 0);
 
 // The peers, a row each.  Up to @few all show their details; more, one at
 // a time, opened with a click.  It scrolls when it does not fit.
@@ -69,7 +74,11 @@ public:
 	// up to this many peers all show their details at first
 	size_t few = 3;
 
-	void draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const Fonts &f);
+	// @now: a clock in ms, for what moves (GetTickCount64)
+	void draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const Fonts &f,
+		  uint64_t now);
+	// Something in it is still moving at @now: draw again soon
+	bool moving(uint64_t now) const;
 	// The height that shows every row, as of the last draw
 	float content_height() const { return content_; }
 
@@ -102,8 +111,21 @@ private:
 	std::string said(Painter &p, const model::Peer &peer, const std::string &active,
 			 const Fonts &f, float width, bool open) const;
 
+	// a peer's rates as shown: rolling to the measured ones, which fade in
+	// once there are two readings
+	struct Live {
+		motion::Tween rx, tx;
+		uint64_t rated_at = 0; // 0: not rated
+	};
+	static constexpr uint64_t SLIDE_MS = 350, FADE_MS = 250;
+
 	std::vector<Hit> hits_;
 	size_t count_ = 0;
+	motion::Order order_;
+	std::map<std::string, Live> live_;
+	std::map<std::string, float> tops_;  // each row's place at the last draw
+	std::map<std::string, float> slide_; // where a moved row slides from: off its place
+	uint64_t slide_at_ = 0;
 	std::string open_;              // the one open, among many
 	std::set<std::string> closed_; // the ones closed, among few
 	float scroll_ = 0, content_ = 0;

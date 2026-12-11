@@ -82,7 +82,7 @@ test('service', executable('uvpn-service-test',
 # The GUI's model (the status parsed, rates, peaks, the graph) and what it
 # says of it, with the cases of uvpn's status contract (its docs/STATUS.md)
 test('gui', executable('uvpn-gui-test',
-  'test/gui_test.cpp', 'gui/model.cpp', 'gui/format.cpp', 'gui/map_sim.cpp',
+  'test/gui_test.cpp', 'gui/model.cpp', 'gui/format.cpp', 'gui/map_sim.cpp', 'gui/motion.cpp',
   include_directories : [common_inc, include_directories('gui')],
   cpp_args            : win_args),
   env : {'UVPN_VECTORS' : meson.project_source_root() / 'subprojects' / 'uvpn' / 'test' / 'vectors'})

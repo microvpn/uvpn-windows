@@ -19,6 +19,7 @@
 #include "format.h"
 #include "map_sim.h"
 #include "model.h"
+#include "motion.h"
 #include "proto.h"
 
 using proto::Msg;
@@ -593,6 +594,100 @@ void test_peer_vectors()
 	}
 }
 
+// A rate counts as measured after two of uvpn's readings, never one
+// against the 0 a peer came up from
+void test_rated()
+{
+	auto at = [](const std::string &name, uint64_t rx, int age) {
+		return up(name, rx, 0) + " stats-age=" + std::to_string(age);
+	};
+	model::Model m;
+	m.update(status("connected", {at("a", 0, 300)}), 10000); // the first reading
+	CHECK(!m.peers[0].rated && !m.rated);
+	m.update(status("connected", {at("a", 0, 1300)}), 11000); // still the same one
+	CHECK(!m.peers[0].rated && !m.rated);
+	m.update(status("connected", {at("a", 2000, 300)}), 12000); // a second
+	CHECK(m.peers[0].rated && m.rated && near(m.rate.rx, 1000));
+
+	// b came up since the last sample: its first reading is against 0,
+	// and not new enough to count (read at 12200, the sample at 12000)
+	m.update(status("connected", {at("a", 2000, 1300), at("b", 500, 800)}), 13000);
+	CHECK(!m.peers[1].rated && m.rated);
+	// a new reading, but still against that 0, carried over
+	m.update(status("connected", {at("a", 4000, 300), at("b", 700, 300)}), 14000);
+	CHECK(!m.peers[1].rated);
+	// against its own reading now
+	m.update(status("connected", {at("a", 4000, 1300), at("b", 1700, 300)}), 15000);
+	CHECK(m.peers[1].rated && near(m.peers[1].rate.rx, 1000));
+	// a poll between readings keeps it
+	m.update(status("connected", {at("a", 4000, 2300), at("b", 1700, 1300)}), 16000);
+	CHECK(m.peers[1].rated);
+
+	// down, and up again: measuring again
+	m.update(status("connected", {at("a", 4000, 3300), "b kind=server state=down retry=5"}), 17000);
+	CHECK(!m.peers[1].rated);
+	m.update(status("connected", {at("a", 4000, 4300), at("b", 100, 300)}), 18000);
+	CHECK(!m.peers[1].rated);
+
+	// a session that starts over has nothing measured
+	m.update(status("disconnected", {}), 19000);
+	m.update(status("connected", {at("a", 0, 300)}), 20000);
+	CHECK(!m.rated && !m.peers[0].rated);
+}
+
+void test_motion()
+{
+	using namespace motion;
+	CHECK(ease(0) == 0 && ease(1) == 1 && ease(-1) == 0 && ease(2) == 1);
+	CHECK(near(ease(0.5), 0.875));
+	CHECK(progress(1000, 0, 1000) == 1 && progress(1000, 400, 900) == 0);
+	CHECK(progress(1000, 400, 1400) == 1);
+
+	// a number rolls from where it is to the new value
+	Tween t;
+	t.set(100, 0, true); // the first value: there at once
+	CHECK(t.value(0) == 100 && !t.moving(0));
+	t.set(200, 1000, true);
+	CHECK(t.value(1000) == 100 && t.moving(1000));
+	CHECK(t.value(1200) > 150 && t.value(1200) < 200);
+	CHECK(t.value(1400) == 200 && !t.moving(1400));
+	t.set(300, 2000, true);
+	t.set(400, 2200, true); // changed midway: from where it had got to
+	CHECK(t.value(2200) > 200 && t.value(2200) < 300);
+	CHECK(t.value(2600) == 400);
+	t.set(400, 2700, true); // the same value: nothing starts again
+	CHECK(!t.moving(2700));
+	t.set(0, 3000, false); // no animation: there at once
+	CHECK(t.value(3000) == 0 && !t.moving(3000));
+
+	// rows: in groups, at most every 1.5 s; rows that come or go at once
+	Order o;
+	using V = std::vector<std::string>;
+	CHECK(!o.apply({"a", "b"}, 0) && o.shown() == V({"a", "b"}));
+	CHECK(!o.apply({"b", "a"}, 100) && o.waiting() && o.shown() == V({"a", "b"}));
+	CHECK(!o.apply({"b", "a"}, 1499) && o.shown() == V({"a", "b"}));
+	CHECK(o.apply({"b", "a"}, 1500) && !o.waiting() && o.shown() == V({"b", "a"}));
+	CHECK(!o.apply({"b", "a"}, 1600)); // the same: nothing to do
+	CHECK(!o.apply({"c", "b", "a"}, 1700) && o.shown() == V({"c", "b", "a"})); // c came
+	CHECK(!o.apply({"b", "c", "a"}, 1800) && o.waiting());
+	CHECK(o.apply({"b", "c", "a"}, 3200) && o.shown() == V({"b", "c", "a"}));
+	CHECK(!o.apply({"a", "b"}, 3300) && o.shown() == V({"a", "b"})); // c went
+	// a change that comes back before its turn never moves anything
+	CHECK(!o.apply({"b", "a"}, 3400) && o.waiting());
+	CHECK(!o.apply({"a", "b"}, 3500) && !o.waiting() && o.shown() == V({"a", "b"}));
+
+	// the height: once it has held still for 200 ms
+	Settle s;
+	double h = 0;
+	CHECK(!s.settled(0, &h) && !s.waiting(0));
+	s.set(500, 1000);
+	CHECK(!s.settled(1100, &h) && s.waiting(1100) && h == 0);
+	s.set(560, 1150); // still changing
+	CHECK(!s.settled(1300, &h) && s.waiting(1300));
+	s.set(560, 1300); // the same: the wait goes on from 1150
+	CHECK(s.settled(1350, &h) && h == 560 && !s.waiting(1350));
+}
+
 int main()
 {
 	test_parse();
@@ -604,6 +699,8 @@ int main()
 	test_map_share();
 	test_clean_vectors();
 	test_peer_vectors();
+	test_rated();
+	test_motion();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

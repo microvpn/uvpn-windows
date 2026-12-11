@@ -145,7 +145,7 @@ void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t)
 // ---------------------------------------------------------------------
 // The graph
 
-void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f)
+void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f, double phase)
 {
 	p.card(r);
 	float l = r.left + 14, rt = r.right - 14, top = r.top + 34, bot = r.bottom - 12;
@@ -164,13 +164,16 @@ void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f)
 	// at least 1 KB/s full height: an idle tunnel stays flat
 	double peak = std::max({m.peak.rx, m.peak.tx, 1024.0});
 	size_t n = model::Model::HISTORY, off = n - h.size();
+	phase = std::min(1.0, std::max(0.0, phase));
 	ID2D1Factory *factory;
 	p.dc()->GetFactory(&factory);
+	// what scrolls out on the left is cut there
+	p.dc()->PushAxisAlignedClip(D2D1::RectF(l, top - 4, rt, bot + 2), D2D1_ANTIALIAS_MODE_ALIASED);
 	for (int k = 0; k < 2; k++) {
 		UINT32 c = k == 0 ? col::DOWNLOAD : col::UPLOAD;
 		auto pt = [&](size_t i) {
 			double v = k == 0 ? h[i].rx : h[i].tx;
-			return D2D1_POINT_2F{l + (rt - l) * (off + i) / (n - 1),
+			return D2D1_POINT_2F{l + (rt - l) * (float)((off + i - phase) / (n - 1)),
 					     bot - (float)(v / peak) * (bot - top) * 0.92f};
 		};
 		ComPtr<ID2D1PathGeometry> line, area;
@@ -189,7 +192,11 @@ void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f)
 			s->AddBezier(seg);
 			sa->AddBezier(seg);
 		}
-		sa->AddLine({pt(h.size() - 1).x, bot});
+		// the newest value holds flat to the right edge until the next
+		D2D1_POINT_2F last = pt(h.size() - 1);
+		s->AddLine({rt, last.y});
+		sa->AddLine({rt, last.y});
+		sa->AddLine({rt, bot});
 		s->EndFigure(D2D1_FIGURE_END_OPEN);
 		sa->EndFigure(D2D1_FIGURE_END_CLOSED);
 		s->Close();
@@ -203,6 +210,7 @@ void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f)
 			p.dc()->FillGeometry(area.Get(), fill.Get());
 		p.dc()->DrawGeometry(line.Get(), p.brush(c), 1.8f);
 	}
+	p.dc()->PopAxisAlignedClip();
 	factory->Release();
 }
 
@@ -235,10 +243,54 @@ std::string PeerList::details(Painter &p, const model::Peer &peer, const Fonts &
 	return t;
 }
 
-void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const Fonts &f)
+bool PeerList::moving(uint64_t now) const
+{
+	if (order_.waiting() || (!slide_.empty() && now < slide_at_ + SLIDE_MS))
+		return true;
+	for (auto &l : live_)
+		if (l.second.rx.moving(now) || l.second.tx.moving(now) ||
+		    (l.second.rated_at && now < l.second.rated_at + FADE_MS))
+			return true;
+	return false;
+}
+
+void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const Fonts &f,
+		    uint64_t now)
 {
 	count_ = m.peers.size();
-	std::vector<const model::Peer *> peers = format::sorted(m.peers);
+	bool animate = animations();
+
+	// the order: as format::sorted says, but changed at most every 1.5 s
+	std::vector<std::string> wanted;
+	for (auto *q : format::sorted(m.peers))
+		wanted.push_back(q->name);
+	bool moved = order_.apply(wanted, now);
+	std::vector<const model::Peer *> peers;
+	for (auto &name : order_.shown())
+		for (auto &q : m.peers)
+			if (q.name == name) {
+				peers.push_back(&q);
+				break;
+			}
+
+	// each peer's rates as shown
+	for (auto it = live_.begin(); it != live_.end();) {
+		bool here = false;
+		for (auto &q : m.peers)
+			here |= q.name == it->first && q.state == "up";
+		it = here ? std::next(it) : live_.erase(it);
+	}
+	for (auto *q : peers) {
+		if (q->state != "up")
+			continue;
+		Live &l = live_[q->name];
+		l.rx.set(q->rate.rx, now, animate);
+		l.tx.set(q->rate.tx, now, animate);
+		if (!q->rated)
+			l.rated_at = 0;
+		else if (!l.rated_at)
+			l.rated_at = animate ? now : 1; // 1: long ago, no fade
+	}
 	float width = area.right - area.left, text_w = width - 40;
 
 	// every row's height first, for the scrolling
@@ -254,6 +306,28 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 		heights.push_back(h);
 		content_ += h;
 	}
+	// rows that moved slide from where they were
+	{
+		std::map<std::string, float> tops;
+		float t = 0;
+		for (size_t i = 0; i < peers.size(); i++) {
+			tops[peers[i]->name] = t;
+			t += heights[i];
+		}
+		if (moved && animate) {
+			slide_.clear();
+			for (auto &kv : tops) {
+				auto was = tops_.find(kv.first);
+				if (was != tops_.end() && was->second != kv.second)
+					slide_[kv.first] = was->second - kv.second;
+			}
+			slide_at_ = now;
+		}
+		if (now >= slide_at_ + SLIDE_MS)
+			slide_.clear();
+		tops_ = std::move(tops);
+	}
+	double slid = 1 - motion::progress(slide_at_, SLIDE_MS, now);
 	float visible = area.bottom - area.top;
 	if (!reveal_.empty()) {
 		float top = 0;
@@ -285,6 +359,10 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 		const model::Peer &peer = *peers[i];
 		float h = heights[i];
 		bool open = expanded(peer), up = peer.state == "up";
+		auto from = slide_.find(peer.name);
+		float at = y; // its place, as the rows after it go by
+		if (from != slide_.end())
+			y += from->second * (float)slid;
 		bool shown = y + ROW > area.top && y < area.bottom;
 		Hit hit{shown ? D2D1::RectF(x, std::max(y, area.top), area.right,
 					     std::min(y + ROW, area.bottom))
@@ -292,7 +370,7 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 			{}, peer.name, {}, said(p, peer, m.active, f, text_w, open), open};
 		if (y + h < area.top || y > area.bottom) {
 			hits_.push_back(hit);
-			y += h;
+			y = at + h;
 			continue;
 		}
 		if (open)
@@ -310,12 +388,22 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 		p.text(format::tag(peer), f.label.Get(), D2D1::RectF(x + 150, y + 11, x + 260, y + ROW),
 		       peer.redirect ? col::ACCENT : col::TEXT_DIM, peer.redirect ? 1 : 0.6f);
 		if (up) {
-			p.text("\xe2\x86\x93 " + format::rate(peer.rate.rx), f.body.Get(),
-			       D2D1::RectF(area.right - 186, ty, area.right - 106, y + ROW), col::DOWNLOAD,
-			       1, DWRITE_TEXT_ALIGNMENT_TRAILING);
-			p.text("\xe2\x86\x91 " + format::rate(peer.rate.tx), f.body.Get(),
-			       D2D1::RectF(area.right - 96, ty, area.right - 16, y + ROW), col::UPLOAD, 1,
-			       DWRITE_TEXT_ALIGNMENT_TRAILING);
+			// "measuring..." until there are two readings, then the rates
+			// fade in, rolling to each new value
+			const Live &l = live_[peer.name];
+			float a = l.rated_at ? (float)motion::progress(l.rated_at, FADE_MS, now) : 0;
+			if (a < 1)
+				p.text("measuring\xe2\x80\xa6", f.body.Get(),
+				       D2D1::RectF(area.right - 186, ty, area.right - 16, y + ROW),
+				       col::TEXT_DIM, 0.7f * (1 - a), DWRITE_TEXT_ALIGNMENT_TRAILING);
+			if (a > 0) {
+				p.text("\xe2\x86\x93 " + format::rate(l.rx.value(now)), f.body.Get(),
+				       D2D1::RectF(area.right - 186, ty, area.right - 106, y + ROW),
+				       col::DOWNLOAD, a, DWRITE_TEXT_ALIGNMENT_TRAILING);
+				p.text("\xe2\x86\x91 " + format::rate(l.tx.value(now)), f.body.Get(),
+				       D2D1::RectF(area.right - 96, ty, area.right - 16, y + ROW),
+				       col::UPLOAD, a, DWRITE_TEXT_ALIGNMENT_TRAILING);
+			}
 		} else {
 			p.text(format::state(peer), f.body.Get(),
 			       D2D1::RectF(area.right - 186, ty, area.right - 16, y + ROW),
@@ -336,7 +424,7 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 			}
 		}
 		hits_.push_back(hit);
-		y += h;
+		y = at + h;
 	}
 	p.dc()->PopAxisAlignedClip();
 
@@ -376,8 +464,12 @@ std::string PeerList::said(Painter &p, const model::Peer &peer, const std::strin
 	std::string s = format::name(peer, active);
 	if (!format::tag(peer).empty())
 		s += ", " + format::tag(peer);
-	s += peer.state == "up" ? ", down " + format::rate(peer.rate.rx) + ", up " + format::rate(peer.rate.tx)
-				: ", " + format::state(peer);
+	if (peer.state != "up")
+		s += ", " + format::state(peer);
+	else if (!peer.rated)
+		s += ", measuring";
+	else
+		s += ", down " + format::rate(peer.rate.rx) + ", up " + format::rate(peer.rate.tx);
 	if (!open)
 		return s + ", collapsed";
 	float dh;
