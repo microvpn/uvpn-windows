@@ -5,4 +5,4 @@
 [submodule "subprojects/uvpn"]
 	path = subprojects/uvpn
 	url = https://github.com/lstipakov/uvpn.git
-	branch = windows-port
+	branch = gui-contract
