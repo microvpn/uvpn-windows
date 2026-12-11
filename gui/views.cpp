@@ -274,7 +274,9 @@ void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f, dou
 	// at least 1 KB/s full height: an idle tunnel stays flat
 	double peak = std::max({m.peak.rx, m.peak.tx, 1024.0});
 	size_t n = model::Model::HISTORY, off = n - h.size();
-	phase = std::min(1.0, std::max(0.0, phase));
+	// past 1: the next sample is late; the plot goes on, the newest value
+	// held, and the sample, when it comes, takes over where it is
+	phase = std::min(2.0, std::max(0.0, phase));
 	ID2D1Factory *factory;
 	p.dc()->GetFactory(&factory);
 	// what scrolls out on the left is cut there

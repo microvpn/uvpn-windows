@@ -282,7 +282,14 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 void Model::sample(uint64_t now_ms)
 {
 	constexpr uint64_t STALE_MS = 5000;
-	if (sample_at_ && now_ms - sample_at_ < 1000)
+	// Samples keep to a grid of whole seconds from the first: a poll a
+	// little early (the timer's and the service's jitter) still counts, and
+	// a sample is stamped a whole second after the one before, not when its
+	// poll came.  The graph scrolls by the time since, so it moves evenly;
+	// timed by the polls, one coming a few ms early was skipped and the
+	// graph stood still for a second
+	constexpr uint64_t EARLY_MS = 100;
+	if (sample_at_ && now_ms + EARLY_MS < sample_at_ + 1000)
 		return;
 	rate = Rate{};
 	rated = false;
@@ -320,7 +327,7 @@ void Model::sample(uint64_t now_ms)
 			p.rated = s->real;
 			seen.push_back({p.name, p.rx, p.tx, at});
 		} else {
-			if (now_ms - s->at > STALE_MS)
+			if (now_ms > s->at + STALE_MS)
 				p.rate = Rate{};
 			seen.push_back(*s);
 		}
@@ -331,7 +338,7 @@ void Model::sample(uint64_t now_ms)
 	seen_ = std::move(seen);
 	if (sample_at_) {
 		// each second since the last sample, at the average
-		size_t n = std::min((size_t)((now_ms - sample_at_) / 1000), HISTORY);
+		size_t n = std::min((size_t)((now_ms + EARLY_MS - sample_at_) / 1000), HISTORY);
 		for (size_t i = 0; i < n; i++)
 			history.push_back(rate);
 		while (history.size() > HISTORY)
@@ -342,7 +349,11 @@ void Model::sample(uint64_t now_ms)
 			peak.tx = std::max(peak.tx, r.tx);
 		}
 	}
-	sample_at_ = now_ms;
+	// on the grid; after a gap of seconds, from now
+	if (sample_at_ && now_ms + EARLY_MS < sample_at_ + 3000)
+		sample_at_ += 1000 * ((now_ms + EARLY_MS - sample_at_) / 1000);
+	else
+		sample_at_ = now_ms;
 }
 
 } // namespace model

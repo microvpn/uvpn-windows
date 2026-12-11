@@ -596,6 +596,40 @@ void test_peer_vectors()
 
 // A rate counts as measured after two of uvpn's readings, never one
 // against the 0 a peer came up from
+// Samples keep to a grid of whole seconds whatever the polls' jitter: the
+// graph scrolls by the time since the last, so it must not stall
+void test_sample_grid()
+{
+	model::Model m;
+	uint64_t now = 10000;
+	m.update(status("connected", {up("a", 0, 0)}), now);
+	CHECK(m.sampled_at() == 10000);
+	// polls a little early and a little late, as the timer and the service
+	// make them: every one is a sample, a second after the last
+	int jitter[] = {984, 1016, 999, 985, 1015, 1000, 990, 1010};
+	uint64_t rx = 0;
+	for (int j : jitter) {
+		now += j;
+		rx += 1000;
+		size_t before = m.history.size();
+		m.update(status("connected", {up("a", rx, 0)}), now);
+		CHECK(m.history.size() == before + 1);
+	}
+	CHECK(m.sampled_at() == 18000 && now == 17999);
+	// a poll half a second late: one sample, still on the grid
+	now += 1500;
+	m.update(status("connected", {up("a", rx, 0)}), now);
+	CHECK(m.history.size() == 9 && m.sampled_at() == 19000);
+	// a poll within the second: none
+	now += 400;
+	m.update(status("connected", {up("a", rx, 0)}), now);
+	CHECK(m.history.size() == 9 && m.sampled_at() == 19000);
+	// a gap of seconds: one a second missed, then from now
+	now += 4000;
+	m.update(status("connected", {up("a", rx, 0)}), now);
+	CHECK(m.history.size() == 13 && m.sampled_at() == now);
+}
+
 void test_rated()
 {
 	auto at = [](const std::string &name, uint64_t rx, int age) {
@@ -700,6 +734,7 @@ int main()
 	test_clean_vectors();
 	test_peer_vectors();
 	test_rated();
+	test_sample_grid();
 	test_motion();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;

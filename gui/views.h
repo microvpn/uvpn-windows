@@ -67,7 +67,7 @@ void orb(Painter &p, D2D1_POINT_2F centre, float radius, OrbState s, double t, d
 void sparks(Painter &p, D2D1_POINT_2F centre, float radius, double egg);
 
 // The last minute of traffic, download over upload, scaled to its peak.
-// @phase (0..1): how far the next second has come since the last sample;
+// @phase: seconds since the last sample (up to 2, when the next is late);
 // the plot scrolls left by as much, so it moves on all the time, not in
 // steps
 void graph(Painter &p, D2D1_RECT_F r, const model::Model &m, const Fonts &f, double phase = 0);
