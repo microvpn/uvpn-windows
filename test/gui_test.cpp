@@ -6,8 +6,15 @@
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
+#include <vector>
 
 #include "format.h"
 #include "map_sim.h"
@@ -356,6 +363,236 @@ void test_map_share()
 	CHECK(most <= share && least > 0);
 }
 
+// --- the status contract's test vectors (uvpn: docs/STATUS.md) ----------
+//
+// test/vectors/clean.json and peer.json in the uvpn submodule; meson passes
+// their folder in UVPN_VECTORS.  Every GUI of uvpn's runs the same cases.
+
+namespace {
+
+// Just enough JSON for the vectors: objects, arrays, strings (\uXXXX and
+// surrogate pairs too), numbers as text, true, false, null
+struct Json {
+	enum Kind { NUL, BOOL, NUM, STR, ARR, OBJ } kind = NUL;
+	bool b = false;
+	std::string s; // STR, or NUM as written
+	std::vector<Json> a;
+	std::map<std::string, Json> o;
+
+	const Json &operator[](const std::string &k) const
+	{
+		static const Json none;
+		auto it = o.find(k);
+		return it == o.end() ? none : it->second;
+	}
+	bool has(const std::string &k) const { return o.count(k) != 0; }
+};
+
+struct JsonReader {
+	const std::string &t;
+	size_t i = 0;
+	bool bad = false;
+
+	void ws()
+	{
+		while (i < t.size() && strchr(" \t\r\n", t[i]))
+			i++;
+	}
+	bool eat(char c)
+	{
+		ws();
+		if (i < t.size() && t[i] == c) {
+			i++;
+			return true;
+		}
+		return false;
+	}
+	uint32_t hex4()
+	{
+		if (i + 4 > t.size()) {
+			bad = true;
+			return 0;
+		}
+		uint32_t v = (uint32_t)strtoul(t.substr(i, 4).c_str(), nullptr, 16);
+		i += 4;
+		return v;
+	}
+	static void put(std::string &o, uint32_t c)
+	{
+		if (c < 0x80) {
+			o += (char)c;
+		} else if (c < 0x800) {
+			o += (char)(0xc0 | (c >> 6));
+			o += (char)(0x80 | (c & 0x3f));
+		} else if (c < 0x10000) {
+			o += (char)(0xe0 | (c >> 12));
+			o += (char)(0x80 | ((c >> 6) & 0x3f));
+			o += (char)(0x80 | (c & 0x3f));
+		} else {
+			o += (char)(0xf0 | (c >> 18));
+			o += (char)(0x80 | ((c >> 12) & 0x3f));
+			o += (char)(0x80 | ((c >> 6) & 0x3f));
+			o += (char)(0x80 | (c & 0x3f));
+		}
+	}
+	std::string str()
+	{
+		std::string o;
+		while (i < t.size() && t[i] != '"') {
+			char c = t[i++];
+			if (c != '\\') {
+				o += c;
+				continue;
+			}
+			if (i >= t.size())
+				break;
+			c = t[i++];
+			switch (c) {
+			case 'n': o += '\n'; break;
+			case 't': o += '\t'; break;
+			case 'r': o += '\r'; break;
+			case 'b': o += '\b'; break;
+			case 'f': o += '\f'; break;
+			case 'u': {
+				uint32_t u = hex4();
+				if (u >= 0xd800 && u < 0xdc00 && t.compare(i, 2, "\\u") == 0) {
+					i += 2;
+					u = 0x10000 + ((u - 0xd800) << 10) + (hex4() - 0xdc00);
+				}
+				put(o, u);
+				break;
+			}
+			default: o += c;
+			}
+		}
+		if (i >= t.size())
+			bad = true;
+		i++;
+		return o;
+	}
+	Json value()
+	{
+		Json v;
+		ws();
+		if (i >= t.size()) {
+			bad = true;
+		} else if (eat('{')) {
+			v.kind = Json::OBJ;
+			if (eat('}'))
+				return v;
+			do {
+				if (!eat('"')) {
+					bad = true;
+					break;
+				}
+				std::string k = str();
+				if (!eat(':')) {
+					bad = true;
+					break;
+				}
+				v.o[k] = value();
+			} while (eat(','));
+			bad |= !eat('}');
+		} else if (eat('[')) {
+			v.kind = Json::ARR;
+			if (eat(']'))
+				return v;
+			do
+				v.a.push_back(value());
+			while (eat(','));
+			bad |= !eat(']');
+		} else if (eat('"')) {
+			v.kind = Json::STR;
+			v.s = str();
+		} else if (t.compare(i, 4, "true") == 0) {
+			v.kind = Json::BOOL;
+			v.b = true;
+			i += 4;
+		} else if (t.compare(i, 5, "false") == 0) {
+			v.kind = Json::BOOL;
+			i += 5;
+		} else if (t.compare(i, 4, "null") == 0) {
+			i += 4;
+		} else {
+			v.kind = Json::NUM;
+			while (i < t.size() && strchr("+-.0123456789eE", t[i]))
+				v.s += t[i++];
+			bad |= v.s.empty();
+		}
+		return v;
+	}
+};
+
+// The cases of @file in the vectors' folder; none, and a failed check, if
+// it cannot be read
+std::vector<Json> vector_cases(const char *file)
+{
+	const char *dir = getenv("UVPN_VECTORS");
+	std::string path = std::string(dir ? dir : "(UVPN_VECTORS not set)") + "/" + file;
+	std::ifstream f(path, std::ios::binary);
+	std::stringstream ss;
+	ss << f.rdbuf();
+	std::string text = ss.str();
+	JsonReader r{text};
+	Json j = r.value();
+	bool ok = dir && f && !r.bad && j["cases"].kind == Json::ARR && !j["cases"].a.empty();
+	if (!ok)
+		fprintf(stderr, "cannot read the contract's vectors at %s\n", path.c_str());
+	CHECK(ok);
+	return ok ? j["cases"].a : std::vector<Json>{};
+}
+
+std::string unhex(const std::string &h)
+{
+	std::string s;
+	for (size_t i = 0; i + 1 < h.size(); i += 2)
+		s += (char)strtoul(h.substr(i, 2).c_str(), nullptr, 16);
+	return s;
+}
+
+} // namespace
+
+void test_clean_vectors()
+{
+	for (auto &c : vector_cases("clean.json")) {
+		std::string got = model::clean(unhex(c["in_hex"].s),
+					       strtoul(c["max"].s.c_str(), nullptr, 10), c["lines"].b);
+		if (got != c["out"].s)
+			fprintf(stderr, "clean.json: \"%s\" differs\n", c["name"].s.c_str());
+		CHECK(got == c["out"].s);
+	}
+}
+
+void test_peer_vectors()
+{
+	for (auto &c : vector_cases("peer.json")) {
+		model::Peer p = model::parse_peer(c["line"].s);
+		const Json &e = c["expect"];
+		auto text = [&](const char *k) { return e[k].s; };
+		auto num = [&](const char *k, long long none) {
+			return e.has(k) ? strtoll(e[k].s.c_str(), nullptr, 10) : none;
+		};
+		auto list = [&](const char *k) {
+			std::vector<std::string> v;
+			for (auto &x : e[k].a)
+				v.push_back(x.s);
+			return v;
+		};
+		bool same = p.name == text("name") && p.kind == text("kind") &&
+			    p.state == text("state") && p.remote == text("remote") &&
+			    p.proto == text("proto") && p.addr == text("addr") &&
+			    p.vpn4 == text("vpn4") && p.vpn6 == text("vpn6") &&
+			    (long long)p.rx == num("rx", 0) && (long long)p.tx == num("tx", 0) &&
+			    p.stats_age == num("stats_age", -1) && p.retry == num("retry", -1) &&
+			    p.uptime == num("uptime", -1) && p.redirect == e["redirect"].b &&
+			    p.dns == list("dns") && p.domains == list("domains") &&
+			    p.routes == list("routes");
+		if (!same)
+			fprintf(stderr, "peer.json: \"%s\" differs\n", c["name"].s.c_str());
+		CHECK(same);
+	}
+}
+
 int main()
 {
 	test_parse();
@@ -365,6 +602,8 @@ int main()
 	test_map();
 	test_clean();
 	test_map_share();
+	test_clean_vectors();
+	test_peer_vectors();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }

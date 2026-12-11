@@ -26,9 +26,22 @@ std::vector<std::string> split(const std::string &s, char sep)
 	return v;
 }
 
+bool digits(const std::string &s)
+{
+	return !s.empty() && s.size() <= 18 &&
+	       std::all_of(s.begin(), s.end(), [](char c) { return c >= '0' && c <= '9'; });
+}
+
+// A number is decimal digits only; anything else is absent: -1
 int to_int(const std::string &s)
 {
-	return s.empty() ? -1 : (int)strtol(s.c_str(), nullptr, 10);
+	return digits(s) && s.size() <= 9 ? (int)strtol(s.c_str(), nullptr, 10) : -1;
+}
+
+// A counter: 0 when absent or not digits
+uint64_t to_u64(const std::string &s)
+{
+	return digits(s) ? strtoull(s.c_str(), nullptr, 10) : 0;
 }
 
 // Characters that change how the text around them looks: the
@@ -40,31 +53,45 @@ bool invisible(uint32_t c)
 	       (c >= 0x2060 && c <= 0x2069) || c == 0xfeff;
 }
 
-// The next code point of UTF-8 @s at @i (advanced), or 0xfffd for a
-// byte that does not start a whole, shortest one
+// The next code point of UTF-8 @s at @i (advanced), or U+FFFD for each
+// maximal subpart of an ill-formed sequence (Unicode, chapter 3): the bytes
+// that could still have begun a well-formed one, never the byte that
+// shows it cannot.  Overlong forms, surrogates and values above U+10FFFF
+// fail at their second byte, as Swift's and Python's decoders do.
 uint32_t next_cp(const std::string &s, size_t &i)
 {
 	unsigned char b = (unsigned char)s[i++];
 	if (b < 0x80)
 		return b;
 	int n;
-	if (b >= 0xc2 && b < 0xe0)
+	unsigned char lo = 0x80, hi = 0xbf; // the second byte's range
+	if (b >= 0xc2 && b < 0xe0) {
 		n = 1;
-	else if (b >= 0xe0 && b < 0xf0)
+	} else if (b >= 0xe0 && b < 0xf0) {
 		n = 2;
-	else if (b >= 0xf0 && b < 0xf5)
+		if (b == 0xe0)
+			lo = 0xa0; // no overlong
+		else if (b == 0xed)
+			hi = 0x9f; // no surrogate
+	} else if (b >= 0xf0 && b < 0xf5) {
 		n = 3;
-	else
+		if (b == 0xf0)
+			lo = 0x90; // no overlong
+		else if (b == 0xf4)
+			hi = 0x8f; // nothing above U+10FFFF
+	} else {
 		return 0xfffd;
+	}
 	uint32_t c = b & (0x3f >> n);
 	for (int k = 0; k < n; k++) {
-		if (i >= s.size() || ((unsigned char)s[i] & 0xc0) != 0x80)
+		if (i >= s.size())
 			return 0xfffd;
-		c = (c << 6) | ((unsigned char)s[i++] & 0x3f);
+		unsigned char x = (unsigned char)s[i];
+		if (x < (k ? 0x80 : lo) || x > (k ? 0xbf : hi))
+			return 0xfffd;
+		c = (c << 6) | (x & 0x3f);
+		i++;
 	}
-	if ((n == 2 && (c < 0x800 || (c >= 0xd800 && c < 0xe000))) ||
-	    (n == 3 && (c < 0x10000 || c > 0x10ffff)))
-		return 0xfffd;
 	return c;
 }
 
@@ -145,9 +172,9 @@ Peer parse_peer(const std::string &line)
 		else if (k == "vpn6")
 			p.vpn6 = clean(v, 64);
 		else if (k == "rx")
-			p.rx = strtoull(v.c_str(), nullptr, 10);
+			p.rx = to_u64(v);
 		else if (k == "tx")
-			p.tx = strtoull(v.c_str(), nullptr, 10);
+			p.tx = to_u64(v);
 		else if (k == "stats-age")
 			p.stats_age = to_int(v);
 		else if (k == "retry")
