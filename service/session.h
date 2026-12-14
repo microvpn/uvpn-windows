@@ -117,7 +117,15 @@ private:
 	bool auth_echo_ = false;
 	uint64_t auth_seq_ = 0, auth_until_ = 0;
 	std::deque<std::pair<uint64_t, std::string>> log_;
-	uint64_t next_seq_ = 1, epoch_ = 0;
+	// starts from the clock, so a restarted service never repeats an
+	// epoch a client saw: the log view starts over on a new one
+	static uint64_t first_epoch()
+	{
+		FILETIME ft;
+		GetSystemTimeAsFileTime(&ft);
+		return (uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime;
+	}
+	uint64_t next_seq_ = 1, epoch_ = first_epoch();
 	std::ofstream file_;
 	uint64_t file_bytes_ = 0; // written to file_ since it was last started
 	unsigned refused_ = 0;    // uvpn's requests refused this session
