@@ -3,7 +3,7 @@
 # Author: Lev Stipakov <lev@lestisoftware.fi>
 
 project('uvpn-windows', 'c', 'cpp',
-  version         : '0.1.8',
+  version         : '0.1.9',
   license         : 'MPL-2.0',
   meson_version   : '>=1.1',
   default_options : [
