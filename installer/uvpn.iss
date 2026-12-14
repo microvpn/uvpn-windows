@@ -21,7 +21,12 @@
 #ifndef OutputName
   #define OutputName "uvpn-" + AppVersion + "-setup"
 #endif
-#define DriverDir "..\driver\ovpn-dco"
+#ifndef DriverDir
+  #define DriverDir "..\driver\ovpn-dco"
+#endif
+; /DTestCert=PATH: a test build whose driver is test-signed with that
+; certificate (.cer), which setup trusts (Root, TrustedPublisher) before it
+; installs the driver.  Such a build installs only where test signing is on.
 
 [Setup]
 AppId={{6F1B8F2C-5C4E-4E7A-9D0B-2A7C3E9F41D6}
@@ -64,6 +69,9 @@ Source: "{#BuildDir}\subprojects\uvpn\uvpn.exe"; DestDir: "{app}"; Flags: ignore
 ; the driver build for this Windows (driver/README.md)
 Source: "{#DriverDir}\win11\ovpn-dco.*"; DestDir: "{app}\driver"; Check: IsWin11;   Flags: ignoreversion
 Source: "{#DriverDir}\win10\ovpn-dco.*"; DestDir: "{app}\driver"; Check: not IsWin11;   Flags: ignoreversion
+#ifdef TestCert
+Source: "{#TestCert}"; DestDir: "{tmp}"; DestName: "driver-test.cer"; Flags: deleteafterinstall
+#endif
 
 [Icons]
 Name: "{autoprograms}\uvpn"; Filename: "{app}\uvpn-gui.exe"
@@ -117,6 +125,13 @@ begin
   if CurStep = ssPostInstall then
   begin
     WizardForm.StatusLabel.Caption := 'Installing the driver and the uvpn service...';
+#ifdef TestCert
+    Exec(ExpandConstant('{sys}\certutil.exe'), ExpandConstant('-f -addstore Root "{tmp}\driver-test.cer"'),
+         '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{sys}\certutil.exe'),
+         ExpandConstant('-f -addstore TrustedPublisher "{tmp}\driver-test.cer"'), '', SW_HIDE,
+         ewWaitUntilTerminated, Code);
+#endif
     if not Exec(ExpandConstant('{app}\uvpn-service.exe'), '--install', '',
                 SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
       SuppressibleMsgBox('Installing the uvpn driver and service failed (code ' +
