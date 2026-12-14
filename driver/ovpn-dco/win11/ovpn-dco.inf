@@ -5,7 +5,7 @@ ClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}
 Provider=%ovpn-dco.CompanyName%
 CatalogFile=ovpn-dco.cat
 PnpLockdown=1
-DriverVer = 12/08/2026,3.0.0.0
+DriverVer = 12/14/2026,3.0.1.0
 
 [DestinationDirs]
 DefaultDestDir = 12

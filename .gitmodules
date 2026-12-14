@@ -1,8 +1,8 @@
 [submodule "subprojects/libdco"]
 	path = subprojects/libdco
 	url = https://github.com/lstipakov/libdco.git
-	branch = dco-win-series
+	branch = udco-win-pr
 [submodule "subprojects/uvpn"]
 	path = subprojects/uvpn
 	url = https://github.com/lstipakov/uvpn.git
-	branch = gui-contract
+	branch = pin/d0b727e
