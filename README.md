@@ -157,6 +157,7 @@ started for the run on AWS.
 | A misbehaving uvpn | it cannot start other processes; closing its output does not end the session early | 0.1.2 |
 | The service crashes | Windows restarts it every time, and it removes what the crashed run left | 0.1.2 |
 | Data plane in userspace | udco on ovpn-dco-win 3.0.1's packet mode (the default; `PacketMode` = 0 in `HKLM\SOFTWARE\uvpn` for the driver's): over UDP and TCP, 1 and 4 iperf3 streams each way, against OpenVPN 2.7 with the kernel's ovpn on Ubuntu 26.04; Windows Server 2025 on AWS c6in.8xlarge. 4 streams, UDP: 5.9-6.3 Gbit/s up, 7.4 down (the driver: 7.2 / 7.4); TCP: 6.2-6.3 up, 4.7-6.3 down | 0.1.8 |
+| A server reached through another server's DNS | one profile, two servers over udco: one pushes DNS for all names, the other is cut off by a firewall rule and reconnects by name, its lookup answered through the first one's tunnel; that tunnel carries traffic throughout (0.1.8 lost about 11 s of it every minute and never reconnected) | 0.1.9 |
 | The data folder made by someone else | a folder or junction at `%ProgramData%\uvpn` created by a user beforehand is moved aside, never used | 0.1.2 |
 
 Profile checks, the helper's checks of uvpn's requests and the message
