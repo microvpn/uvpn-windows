@@ -104,6 +104,37 @@ HANDLE restricted_token(std::string *err)
 	return tok;
 }
 
+// Whether uvpn runs its data plane in userspace (udco) on ovpn-dco's packet
+// mode, the default, or in the driver: HKLM\SOFTWARE\uvpn, DWORD PacketMode
+// = 0 for the driver.  uvpn learns it from its environment,
+// LIBDCO_BACKEND=userspace, as libdco picks its backend on Linux.
+bool packet_mode()
+{
+	DWORD v = 1, len = sizeof(v);
+	RegGetValueW(HKEY_LOCAL_MACHINE, setup::REG_KEY, L"PacketMode", RRF_RT_REG_DWORD, nullptr,
+		     &v, &len);
+	return v != 0;
+}
+
+// Our environment, plus @add ("NAME=value"), for CreateProcess
+std::vector<wchar_t> environment_with(const std::wstring &add)
+{
+	std::vector<wchar_t> env;
+	wchar_t *cur = GetEnvironmentStringsW();
+	for (const wchar_t *p = cur; p && *p; p += wcslen(p) + 1) {
+		// one LIBDCO_BACKEND, ours
+		if (!_wcsnicmp(p, L"LIBDCO_BACKEND=", 15))
+			continue;
+		env.insert(env.end(), p, p + wcslen(p) + 1);
+	}
+	if (cur)
+		FreeEnvironmentStringsW(cur);
+	env.insert(env.end(), add.begin(), add.end());
+	env.push_back(0);
+	env.push_back(0);
+	return env;
+}
+
 // The channel: a message-mode pipe under a fresh name, one instance, open
 // to SYSTEM only.  We connect its client end ourselves, for uvpn to
 // inherit, so nobody else can.
@@ -148,6 +179,7 @@ struct Start {
 	HANDLE token = nullptr;
 	std::vector<HANDLE> inherit; // closed once uvpn has them
 	HANDLE chan = nullptr; // our end of the channel
+	bool packet = false;   // uvpn's data plane in userspace, on packet mode
 
 	void close_inherited()
 	{
@@ -202,6 +234,7 @@ std::string prepare(const std::string &name, Start *st)
 		return "cannot open the uvpn adapter: " + util::win_error(e);
 	}
 	st->inherit.push_back(dco);
+	st->packet = packet_mode();
 
 	st->token = restricted_token(&err);
 	if (!st->token) {
@@ -313,15 +346,20 @@ std::string launch(const std::string &name, Uvpn *u)
 					     inherit.data(), inherit.size() * sizeof(HANDLE), nullptr,
 					     nullptr);
 
+	std::vector<wchar_t> env;
+	if (st.packet)
+		env = environment_with(L"LIBDCO_BACKEND=userspace");
 	PROCESS_INFORMATION pi;
 	std::wstring cmdline = st.cmd; // CreateProcessW may write to it
 	// No console: uvpn writes to the pipe, reads NUL.  A console, even a
 	// hidden one (CREATE_NO_WINDOW), is a conhost.exe started for it on
 	// its desktop, which took most of a second of every connect.
-	DWORD flags = DETACHED_PROCESS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT;
+	DWORD flags = DETACHED_PROCESS | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT |
+		      CREATE_UNICODE_ENVIRONMENT;
 	t0 = GetTickCount64();
 	ok = ok && CreateProcessAsUserW(st.token, nullptr, cmdline.data(), nullptr, nullptr, TRUE,
-					flags, nullptr, util::exe_dir().c_str(), &si.StartupInfo,
+					flags, env.empty() ? nullptr : env.data(),
+					util::exe_dir().c_str(), &si.StartupInfo,
 					&pi);
 	DWORD e = GetLastError();
 	u->create_ms = GetTickCount64() - t0;
