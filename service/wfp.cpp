@@ -68,11 +68,22 @@ DWORD DnsBlock::on(const NET_LUID &luid)
 	dns.conditionValue.type = FWP_UINT16;
 	dns.conditionValue.uint16 = 53;
 
+	// a resolver on this machine (127.0.0.1, ::1): its own upstream
+	// queries are what the block judges, not ours to it
+	FWPM_FILTER_CONDITION0 loopback = {};
+	loopback.fieldKey = FWPM_CONDITION_FLAGS;
+	loopback.matchType = FWP_MATCH_FLAGS_ALL_SET;
+	loopback.conditionValue.type = FWP_UINT32;
+	loopback.conditionValue.uint32 = FWP_CONDITION_FLAG_IS_LOOPBACK;
+
 	const GUID *layers[] = {&FWPM_LAYER_ALE_AUTH_CONNECT_V4, &FWPM_LAYER_ALE_AUTH_CONNECT_V6};
 	for (const GUID *layer : layers) {
 		if (err == ERROR_SUCCESS)
 			err = add_filter(engine, sub.subLayerKey, *layer, true, &on_adapter,
 					 L"uvpn: permit DNS in the tunnel");
+		if (err == ERROR_SUCCESS)
+			err = add_filter(engine, sub.subLayerKey, *layer, true, &loopback,
+					 L"uvpn: permit DNS on this machine");
 		if (err == ERROR_SUCCESS)
 			err = add_filter(engine, sub.subLayerKey, *layer, false, &dns,
 					 L"uvpn: block DNS outside the tunnel");

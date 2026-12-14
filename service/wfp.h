@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service: the DNS block.  WFP filters that block DNS (TCP and UDP
-// to port 53, IPv4 and IPv6) on every interface but one, the session's
-// adapter, as OpenVPN's --block-outside-dns does.  Unlike OpenVPN, no
-// program is let through, uvpn included: its name lookups come from the DNS
-// client service anyway, so a server on port 53 is the only thing that
-// would need it, and such a server cannot carry a full tunnel: the block
-// would cut it.
+// to port 53, IPv4 and IPv6) on every interface but the session's adapter,
+// as OpenVPN's --block-outside-dns does, and loopback, so a resolver on this
+// machine still answers.  Unlike OpenVPN, no program is let through, uvpn
+// included: its name lookups come from the DNS client service anyway, so a
+// VPN server on port 53 is the only thing that would need it, and the block
+// cuts such a server.
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
