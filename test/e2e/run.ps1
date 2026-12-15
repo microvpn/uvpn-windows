@@ -313,7 +313,9 @@ Test 'Cancel while connecting' {
 	Wait-Until { (State) -match 'disconnected' } 5 'cancelled at once'
 	Assert-Clean 'after a cancel at once'
 	Ctl connect e2e | Out-Null
-	Wait-Until { (Ctl status) -match 'peer: .*state=connecting' } 30 'a server connecting'
+	# uvpn reports its peers as soon as it starts; a quick server may be up
+	# before a status read sees it connecting
+	Wait-Until { (Ctl status) -match 'peer: .*state=(connecting|down|up)' } 30 'uvpn reporting its servers'
 	$early = -not (All-Up 1) # else a server beat us to it: a plain disconnect
 	Ctl disconnect | Out-Null
 	Wait-Until { (State) -match 'disconnected' } $(if ($early) { 5 } else { 20 }) 'cancelled while connecting'
