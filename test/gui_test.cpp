@@ -190,6 +190,9 @@ void test_format()
 	CHECK(format::tag(model::parse_peer("m kind=mesh state=up")) == "MESH");
 	CHECK(format::tag(model::parse_peer("s kind=server state=down")).empty());
 	CHECK(format::state(model::parse_peer("m kind=mesh state=down retry=7")) == "retry in 7 s");
+	// uvpn always plans the next attempt: 0 is now, or a name lookup
+	CHECK(format::state(model::parse_peer("m kind=server state=down retry=0")) ==
+	      "retrying\xe2\x80\xa6");
 	CHECK(format::name(model::parse_peer("profile kind=server state=up"), "work") == "work");
 	CHECK(format::name(model::parse_peer("nas kind=mesh state=up"), "work") == "nas");
 

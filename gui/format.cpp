@@ -125,7 +125,9 @@ std::string state(const model::Peer &p)
 {
 	if (p.state == "connecting")
 		return "connecting\xe2\x80\xa6";
-	if (p.state == "down" && p.retry >= 0)
+	if (p.state == "down" && p.retry == 0)
+		return "retrying\xe2\x80\xa6";
+	if (p.state == "down" && p.retry > 0)
 		return "retry in " + std::to_string(p.retry) + " s";
 	if (p.state == "waiting")
 		return "waiting";

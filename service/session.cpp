@@ -450,9 +450,11 @@ void Session::peer_locked(const Msg &m)
 	p->addr = m.get("addr");
 	p->vpn4 = m.get("vpn4");
 	p->vpn6 = m.get("vpn6");
-	// retry=0: no attempt planned
+	// uvpn always plans the next attempt: retry=0 means it is due now, or
+	// its name lookup runs
+	bool has_retry = state == "down" && !m.get("retry").empty();
 	unsigned long retry = strtoul(m.get("retry").c_str(), nullptr, 10);
-	p->retry_at = state == "down" && retry ? GetTickCount64() + retry * 1000ULL : 0;
+	p->retry_at = has_retry ? GetTickCount64() + retry * 1000ULL : 0;
 	if (state != "up") {
 		p->rx = p->tx = "0";
 		p->stats_at = 0;
@@ -461,8 +463,9 @@ void Session::peer_locked(const Msg &m)
 		std::string line = "uvpn-service: peer " + name + ": " + state;
 		if (!p->remote.empty())
 			line += " (" + p->remote + (p->proto.empty() ? "" : "/" + p->proto) + ")";
-		if (state == "down" && retry)
-			line += ", retrying in " + std::to_string(retry) + " s";
+		if (has_retry)
+			line += retry ? ", retrying in " + std::to_string(retry) + " s"
+				      : std::string(", retrying now");
 		append_locked(line);
 	}
 	update_state_locked();
