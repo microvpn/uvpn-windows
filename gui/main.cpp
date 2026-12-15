@@ -253,9 +253,9 @@ void auth_check()
 	g_auth_seen = m.auth_seq;
 	open = true;
 	g_window.show();
-	// which peer asks, when the profile has more than the one at its top
+	// which peer asks, when that is not the server's own name already
 	std::string who = m.auth_name, peer = m.auth_peer;
-	if (!peer.empty() && peer != "profile")
+	if (!peer.empty() && peer != "profile" && peer != who)
 		who = "peer " + peer + " (" + who + ")";
 	std::string url = m.auth_url, challenge = m.auth_challenge;
 	bool echo = m.auth_echo;

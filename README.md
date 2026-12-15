@@ -60,9 +60,10 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   for deny only, low integrity) on a window station and desktop of its own.
   uvpn inherits three open handles and nothing else: its end of a private
   channel (`--helper`), the profile (`--config-handle`) and the ovpn-dco
-  device of the adapter the installer created (`--dco-handle`). Several
-  servers go in one profile, as several `remote` lines or `<connection>`
-  blocks;
+  device of the adapter the installer created (`--dco-handle`). A
+  profile's `remote` lines and `<connection>` blocks are alternatives for
+  one server; each `<pull>` block is one more server, connected at the
+  same time, and each `<peer>` a mesh node;
 - carries out what uvpn asks for over the channel, after checking it
   (`service/helper.cpp`): addresses, MTU and routes on the adapter,
   `redirect-gateway` as 0.0.0.0/1 + 128.0.0.0/1 (::/1 + 8000::/1) with a host
@@ -146,8 +147,8 @@ started for the run on AWS.
 | --- | --- | --- |
 | Full tunnel | `redirect-gateway`, IPv4 and IPv6 inside the tunnel; all traffic leaves through the server, the server itself is reached outside the tunnel | 0.1.2 |
 | IPv6 transport | connecting to the server over IPv6, full tunnel on top | 0.1.2 |
-| Two servers at once, split DNS | one profile with two `<peer>` servers, each pushing its own DNS server for its own domain: `resource.serverA.vpn` and `resource.serverB.vpn` resolve and load, each through its server | 0.1.3 |
-| Split DNS through two servers, everything else through a third | one profile, three `<peer>` servers: A and B push their own DNS, C pushes `redirect-gateway`; the internet sees C, A's and B's names still resolve and load through A and B, and every server stays outside the tunnel, whether it connected before or after C's redirect | 0.1.3 |
+| Two servers at once, split DNS | one profile with two `<pull>` servers, each pushing its own DNS server for its own domain: `resource.serverA.vpn` and `resource.serverB.vpn` resolve and load, each through its server | 0.1.3 |
+| Split DNS through two servers, everything else through a third | one profile, three `<pull>` servers: A and B push their own DNS, C pushes `redirect-gateway`; the internet sees C, A's and B's names still resolve and load through A and B, and every server stays outside the tunnel, whether it connected before or after C's redirect | 0.1.3 |
 | No DNS outside a full tunnel | the same three servers, C also pushing DNS for all names: a DNS query an application sends from its own socket to the runner's DNS server gets no answer, over UDP or TCP, while names still resolve through the tunnel | 0.1.4 |
 | Split DNS leaves outside DNS alone | A and B alone: the runner's DNS server still answers queries sent outside the tunnel | 0.1.4 |
 | A pushed route that covers the server | the server stays reachable outside the tunnel | 0.1.1 |

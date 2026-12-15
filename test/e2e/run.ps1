@@ -195,7 +195,7 @@ function Test([string]$name, [scriptblock]$body) {
 
 Write-Host (Ctl add "$Dir\three-servers.conf" e2e)
 # A and B alone: split DNS, no full tunnel
-(Get-Content "$Dir\three-servers.conf" -Raw) -replace '(?s)<peer>\s*name serverC.*?</peer>\s*', '' |
+(Get-Content "$Dir\three-servers.conf" -Raw) -replace '(?s)<pull>\s*name serverC.*?</pull>\s*', '' |
 	Set-Content "$Dir\two-servers.conf"
 Write-Host (Ctl add "$Dir\two-servers.conf" e2e-split)
 if (-not (LAN-DNS)) { throw "the runner's DNS server $lan_dns does not answer before any test" }

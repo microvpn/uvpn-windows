@@ -450,9 +450,9 @@ void Session::peer_locked(const Msg &m)
 	p->addr = m.get("addr");
 	p->vpn4 = m.get("vpn4");
 	p->vpn6 = m.get("vpn6");
+	// retry=0: no attempt planned
 	unsigned long retry = strtoul(m.get("retry").c_str(), nullptr, 10);
-	p->retry_at =
-		state == "down" && !m.get("retry").empty() ? GetTickCount64() + retry * 1000ULL : 0;
+	p->retry_at = state == "down" && retry ? GetTickCount64() + retry * 1000ULL : 0;
 	if (state != "up") {
 		p->rx = p->tx = "0";
 		p->stats_at = 0;
@@ -461,16 +461,15 @@ void Session::peer_locked(const Msg &m)
 		std::string line = "uvpn-service: peer " + name + ": " + state;
 		if (!p->remote.empty())
 			line += " (" + p->remote + (p->proto.empty() ? "" : "/" + p->proto) + ")";
-		if (state == "down" && !m.get("retry").empty())
-			line += ", retrying in " + m.get("retry") + " s";
+		if (state == "down" && retry)
+			line += ", retrying in " + std::to_string(retry) + " s";
 		append_locked(line);
 	}
 	update_state_locked();
 }
 
 // connecting <-> connected.  Once uvpn reports its peers, the profile is
-// connected while its top-level peer is up, or for a mesh-only profile
-// while any peer is; until then, while any server is.
+// connected while any of them is up; until then, while any server is.
 void Session::update_state_locked()
 {
 	if (state_ != State::connecting && state_ != State::connected)
@@ -478,8 +477,6 @@ void Session::update_state_locked()
 	bool up;
 	if (peers_.empty()) {
 		up = !connected_.empty();
-	} else if (Peer *top = find_peer_locked("profile")) {
-		up = top->state == "up";
 	} else {
 		up = false;
 		for (auto &p : peers_)

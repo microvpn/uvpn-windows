@@ -4,7 +4,7 @@
 # from the newest image image.sh built, each with keys made here for this
 # run only, reachable from this machine's address alone: serverA and serverB
 # with split DNS (serverX.vpn), serverC full tunnel.  Writes to OUT the
-# client profile three-servers.conf, one <peer> per server.
+# client profile three-servers.conf, one <pull> per server.
 # Everything it makes is tagged Project=uvpn-e2e and e2e-run=$E2E_RUN;
 # down.sh removes it.
 #
@@ -94,7 +94,6 @@ done
 peer() { # X
 	cat <<P
 name server$1
-client
 proto udp
 remote ${IP[$1]} 1194
 remote-cert-tls server
@@ -113,9 +112,9 @@ $(cat $1/tc.key)
 P
 }
 for X in A B C; do
-	echo '<peer>'
+	echo '<pull>'
 	peer $X
-	echo '</peer>'
+	echo '</pull>'
 done > three-servers.conf
 
 if [ -n "${GITHUB_ENV:-}" ]; then

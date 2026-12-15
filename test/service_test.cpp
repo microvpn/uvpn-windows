@@ -476,9 +476,12 @@ void test_check_profile()
 			      "cert c.pem", "key k.pem", "tls-crypt t.key", "tls-crypt-v2 t.key",
 			      "auth-user-pass creds.txt", "dev tap", "dev-type tap"})
 		CHECK(refused(std::string("client\n") + o + "\n"));
-	// options in <peer> and <connection> blocks count too
+	// options in <peer>, <pull> and <connection> blocks count too
 	CHECK(refused("<peer>\nconfig x\n</peer>\n"));
 	CHECK(refused("<connection>\nca x.pem\n</connection>\n"));
+	CHECK(refused("<pull>\nremote b.example\ncert c.pem\n</pull>\n"));
+	CHECK(refused("<PULL>\nauth-user-pass creds.txt\n</PULL>\n"));
+	CHECK_EQ(check_profile("<pull>\nname b\nremote b.example\n<ca>\nconfig x\n</ca>\n</pull>\n"), "");
 
 	// in an inline block they are data, as uvpn reads them ...
 	CHECK_EQ(check_profile("<ca>\nconfig x\n</ca>\n"), "");

@@ -196,10 +196,10 @@ std::string check_profile(const std::string &text)
 			continue;
 		if (line[0] == '<') {
 			std::string tag = lower(line);
-			// <connection> and <peer> hold options, checked like the
-			// rest; any other block is inline data
-			if (tag == "<connection>" || tag == "</connection>" || tag == "<peer>" ||
-			    tag == "</peer>")
+			// <connection>, <pull> and <peer> hold options, checked
+			// like the rest; any other block is inline data
+			if (tag == "<connection>" || tag == "</connection>" || tag == "<pull>" ||
+			    tag == "</pull>" || tag == "<peer>" || tag == "</peer>")
 				continue;
 			if (tag.size() > 2 && tag.back() == '>' && tag[1] != '/')
 				inline_tag = line.substr(1, line.size() - 2); // as written
