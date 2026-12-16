@@ -90,7 +90,7 @@ bool Window::create(HINSTANCE inst, const model::Model *m, HICON icon_big, HICON
 	wc.style = CS_DBLCLKS;
 	RegisterClassExW(&wc);
 	UINT dpi = GetDpiForSystem();
-	w_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, L"uvpn map", WS_OVERLAPPEDWINDOW,
+	w_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, (std::wstring(flavour::PRODUCT_W) + L" map").c_str(), WS_OVERLAPPEDWINDOW,
 			     CW_USEDEFAULT, CW_USEDEFAULT, MulDiv(980, dpi, 96), MulDiv(700, dpi, 96),
 			     nullptr, nullptr, inst, this);
 	return w_ != nullptr;
@@ -438,7 +438,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	int up = 0;
 	for (auto &b : sim_.bodies)
 		up += !b.gone && b.peer.state == "up";
-	std::string head = sim_.profile.empty() ? "uvpn" : sim_.profile;
+	std::string head = sim_.profile.empty() ? flavour::PRODUCT : sim_.profile;
 	p.text(head, fonts_.heading.Get(), D2D1::RectF(20, 16, W - 20, 40), col::TEXT);
 	if (on && !sim_.bodies.empty())
 		p.text(std::to_string(up) + " of " + std::to_string(m_->peers.size()) + " peers up", small_.Get(),

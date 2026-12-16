@@ -180,7 +180,13 @@ meson compile -C build
 iscc installer\uvpn.iss
 ```
 
-The installer lands in `installer\output`. CI (`.github/workflows/build.yml`)
+The installer lands in `installer\output`.
+
+A build's branding and mode come from a flavour: a folder with a
+`flavour.json` and its logo and icon (uvpn's `docs/GUI-CONTRACT.md`).
+`meson setup build -Dflavour=DIR` takes one; the default is uvpn's own,
+`flavour/uvpn`. The build checks the file and fails on one the rules
+refuse. CI (`.github/workflows/build.yml`)
 does the same, with vcpkg pinned to `.github/vcpkg-commit`.
 
 ## License
