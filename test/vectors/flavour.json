@@ -337,16 +337,16 @@
    "refused": "texts.error.network"
   },
   {
-   "name": "a placeholder other than {host}",
+   "name": "a placeholder: texts have none",
    "json": {
     "format": 1,
     "id": "example",
     "product": "Example VPN",
     "texts": {
-     "opening": "Opening {url}"
+     "signing_in": "Signing in at {host}"
     }
    },
-   "refused": "texts.opening"
+   "refused": "texts.signing_in"
   }
  ]
 }

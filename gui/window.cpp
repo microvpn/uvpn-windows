@@ -12,6 +12,7 @@
 #include <cmath>
 
 #include "format.h"
+#include "managed.h"
 #include "util.h"
 #include "version.h"
 
@@ -220,6 +221,8 @@ std::string Window::key(const Button &b)
 		return "select:" + b.profile;
 	case REMOVE:
 		return "remove:" + b.profile;
+	case LINK:
+		return b.profile;
 	}
 	return {};
 }
@@ -344,6 +347,15 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	auto &f = fonts_;
 	float W = sz.width, cw = W - 2 * M;
 	bool idle = m.state == "disconnected", up = m.state == "connected";
+	// managed mode: what the GUI contract's table says for this status;
+	// the traffic and peers only on its connected screen
+	managed::View mv;
+	if constexpr (flavour::MANAGED) {
+		mv = managed::view(m);
+		up = mv.screen == managed::Screen::connected;
+	}
+	bool peers = !m.peers.empty() &&
+		     (!flavour::MANAGED || up || mv.screen == managed::Screen::connecting);
 	// centred; what is under way ("Connecting\xe2\x80\xa6") with dots that come
 	// and go, its place kept as they do
 	auto say = [&](const std::string &t, IDWriteTextFormat *fmt, D2D1_RECT_F r, UINT32 c,
@@ -377,7 +389,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	float log_h = 46;
 	float graph_h = 150, graph_cut = 0, orb_cut = 0;
 	if (up) {
-		float need = M + 276 + 76 + graph_h + 22 + (m.peers.empty() ? 0 : 22 + views::PeerList::ROW) + log_h;
+		float need = M + 276 + 76 + graph_h + 22 + (peers ? 22 + views::PeerList::ROW : 0) + log_h;
 		float shortfall = std::max(0.0f, need - sz.height);
 		graph_cut = std::min(shortfall, 80.0f);
 		orb_cut = std::min(shortfall - graph_cut, 44.0f);
@@ -387,13 +399,23 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	float cy = M + 62 - orb_cut / 2;
 	orb_at_ = {W / 2, cy};
 	orb_r_ = 46 - orb_cut * 18 / 44;
-	views::orb(p, orb_at_, orb_r_, views::orb_state(m),
+	views::OrbState orb = views::orb_state(m);
+	if constexpr (flavour::MANAGED) {
+		using S = managed::Screen;
+		S sc = mv.screen;
+		orb = sc == S::connected ? views::OrbState::connected
+		      : sc == S::connecting || sc == S::disconnecting || sc == S::signing_in ||
+				      sc == S::removing || sc == S::starting
+			      ? views::OrbState::connecting
+			      : views::OrbState::idle;
+	}
+	views::orb(p, orb_at_, orb_r_, orb,
 		   views::animations() ? GetTickCount64() / 1000.0 : 0.0, egg(GetTickCount64()));
 	float y = cy + 66 - orb_cut / 2;
 
 	// the profile
 	std::string title;
-	if (!m.service_up)
+	if (!m.service_up || flavour::MANAGED)
 		title = flavour::PRODUCT;
 	else if (m.profiles.empty())
 		title = "No profiles";
@@ -417,10 +439,32 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		sub = "Sign-in needed";
 	else
 		sub = m.state == "disconnecting" ? "Disconnecting\xe2\x80\xa6" : "Connecting\xe2\x80\xa6";
-	say(sub, f.body.Get(), D2D1::RectF(M, y, W - M, y + 20),
-	    !m.auth_seq.empty() ? col::WARN : col::TEXT_DIM, 1);
-	item(a11y::Item::TEXT, "state", sub, D2D1::RectF(M, y, W - M, y + 20), false, true);
-	y += 36;
+	bool warn = !m.auth_seq.empty();
+	if constexpr (flavour::MANAGED) {
+		if (m.service_up && !up && m.auth_seq.empty()) {
+			sub = managed::text(mv.line);
+			// no line while idle and signed in: who is
+			if (mv.line.empty() && mv.screen == managed::Screen::ready)
+				sub = m.account_user + (m.account_user.empty() || m.account_org.empty()
+								? ""
+								: "  \xc2\xb7  ") +
+				      m.account_org;
+			warn = mv.line.rfind("error.", 0) == 0 || mv.line.rfind("reason.", 0) == 0;
+		}
+	}
+	// a managed line may take two
+	float sub_h = flavour::MANAGED ? 40.0f : 20.0f;
+	say(sub, f.body.Get(), D2D1::RectF(M, y, W - M, y + sub_h), warn ? col::WARN : col::TEXT_DIM,
+	    1);
+	item(a11y::Item::TEXT, "state", sub, D2D1::RectF(M, y, W - M, y + sub_h), false, true);
+	y += 36 + (sub_h - 20) / 2;
+	// the provider's own words for it, under the line
+	if (!mv.under.empty()) {
+		p.text(mv.under, f.label.Get(), D2D1::RectF(M, y - 12, W - M, y + 32), col::TEXT_DIM, 0.8f,
+		       DWRITE_TEXT_ALIGNMENT_CENTER);
+		item(a11y::Item::TEXT, "under", mv.under, D2D1::RectF(M, y - 12, W - M, y + 32), false);
+		y += 38;
+	}
 
 	// the one thing to do
 	std::string label;
@@ -437,7 +481,24 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		label = "Disconnect";
 	else
 		label = "Cancel";
+	primary_key_.clear();
+	bool has_primary = true;
+	if constexpr (flavour::MANAGED) {
+		has_primary = false;
+		for (auto &k : mv.buttons)
+			if (k == "sign_in" || k == "cancel" || k == "connect" || k == "disconnect") {
+				primary_key_ = k;
+				break;
+			}
+		if (!primary_key_.empty() && m.service_up) {
+			has_primary = true;
+			label = managed::text(primary_key_);
+			enabled = true;
+			accent = primary_key_ == "sign_in" || primary_key_ == "connect";
+		}
+	}
 	float bw = 240;
+	if (has_primary) {
 	D2D1_RECT_F br = D2D1::RectF((W - bw) / 2, y, (W + bw) / 2, y + 46);
 	buttons_.push_back({br, PRIMARY, enabled, {}});
 	item(a11y::Item::BUTTON, "primary", label, br, enabled);
@@ -455,10 +516,35 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		    col::TEXT, enabled ? 1 : 0.45f);
 	}
 	y += 46 + 26;
+	}
 
-	// the profiles, while disconnected
-	if (idle && m.service_up && !m.profiles.empty())
+	if constexpr (flavour::MANAGED) {
+		// the quiet ones: Sign out, Remove this device
+		std::vector<std::string> links;
+		for (auto &k : mv.buttons)
+			if (k == "sign_out" || k == "remove_device")
+				links.push_back(k);
+		if (!links.empty()) {
+			float lw = 170, x = W / 2 - lw * links.size() / 2;
+			y -= 14;
+			for (auto &k : links) {
+				D2D1_RECT_F r = D2D1::RectF(x + 4, y, x + lw - 4, y + 28);
+				buttons_.push_back({r, LINK, true, k});
+				bool on = hot(LINK, k);
+				if (on)
+					dc->FillRoundedRectangle(D2D1::RoundedRect(r, 6, 6), p.brush(0xffffff, 0.06f));
+				std::string t = managed::text(k);
+				p.text(t, f.body.Get(), D2D1::RectF(r.left, r.top + 5, r.right, r.bottom),
+				       col::TEXT_DIM, on ? 1 : 0.75f, DWRITE_TEXT_ALIGNMENT_CENTER);
+				item(a11y::Item::BUTTON, k, t, r);
+				x += lw;
+			}
+			y += 28 + 18;
+		}
+	} else if (idle && m.service_up && !m.profiles.empty()) {
+		// the profiles, while disconnected
 		y = profiles(p, y, W);
+	}
 
 	// the traffic, while connected: it fades in, its rates roll to each new
 	// value, and say "-" until there are two readings to measure them by
@@ -531,7 +617,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	}
 
 	// the peers
-	if (!m.peers.empty()) {
+	if (peers) {
 		p.text("PEERS  " + std::to_string(m.peers_up()) + " / " + std::to_string(m.peers.size()) +
 			       " UP",
 		       f.label.Get(), D2D1::RectF(M + 2, y, M + 200, y + 20), col::TEXT_DIM, 0.8f);
@@ -715,7 +801,15 @@ void Window::press(Button b)
 	case MAP:
 		actions_.show_map();
 		break;
+	case LINK:
+		actions_.managed(b.profile);
+		break;
 	case PRIMARY:
+		if constexpr (flavour::MANAGED) {
+			if (!primary_key_.empty())
+				actions_.managed(primary_key_);
+			break;
+		}
 		if (m.state == "disconnected" && m.profiles.empty())
 			actions_.add_profile();
 		else if (m.state == "disconnected")

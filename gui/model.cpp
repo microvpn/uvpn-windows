@@ -230,6 +230,17 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 			peers.push_back(parse_peer(l));
 		auth_seq = st.get("auth");
 	}
+	managed = service_up && st.get("managed") == "1";
+	managed_other = service_up && st.get("managed") == "other";
+	account = clean(st.get("account"), 16);
+	enrolled = st.get("account-enrolled") == "1";
+	account_user = clean(st.get("account-user"), 64);
+	account_org = clean(st.get("account-org"), 64);
+	account_error = clean(st.get("account-error"), 32);
+	account_text = clean(st.get("account-text"), 512, true);
+	tunnel_owner = clean(st.get("tunnel-owner"), 16);
+	tunnel_reason = clean(st.get("tunnel-reason"), 32);
+	tunnel_text = clean(st.get("tunnel-text"), 512, true);
 	if (auth_seq.empty()) {
 		auth_name.clear();
 		auth_peer.clear();

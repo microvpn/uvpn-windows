@@ -116,6 +116,9 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           meson compile -C build-example
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # its managed screens and texts, as the vanilla build's are
+          meson test -C build-example --print-errorlogs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $version = (Select-String -Path meson.build -Pattern "version\s*:\s*'([^']+)'").Matches[0].Groups[1].Value
           $name = "example-$version-" + "${{ github.sha }}".Substring(0, 8) + "-setup"
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /O"installer\output-example" `

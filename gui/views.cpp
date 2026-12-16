@@ -140,6 +140,9 @@ OrbState orb_state(const model::Model &m)
 		return OrbState::connected;
 	if (m.state == "connecting" || m.state == "disconnecting")
 		return OrbState::connecting;
+	// managed mode: the provider at work
+	if (m.account == "signing-in" || m.account == "removing")
+		return OrbState::connecting;
 	return OrbState::idle;
 }
 
