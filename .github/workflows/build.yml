@@ -104,6 +104,30 @@ jobs:
             build/subprojects/uvpn/uvpn.exe
           if-no-files-found: error
 
+      # The example flavour (test/flavour: managed, its own name, logo and
+      # icon), so a branded build is built and checked on every push.  Its
+      # installer goes to its own folder and artifact, never a release.
+      - name: Build the example flavour
+        shell: pwsh
+        run: |
+          $env:PKG_CONFIG = "$env:VCPKG_INSTALLED\x64-windows\tools\pkgconf\pkgconf.exe"
+          meson setup build-example --vsenv -Dflavour="$pwd\test\flavour" `
+            --pkg-config-path "$env:VCPKG_INSTALLED\x64-windows-static\lib\pkgconfig"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          meson compile -C build-example
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $version = (Select-String -Path meson.build -Pattern "version\s*:\s*'([^']+)'").Matches[0].Groups[1].Value
+          $name = "example-$version-" + "${{ github.sha }}".Substring(0, 8) + "-setup"
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q /O"installer\output-example" `
+            /DBuildDir=..\build-example /DAppVersion=$version /DOutputName=$name installer\uvpn.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: example-setup
+          path: installer/output-example/*.exe
+          if-no-files-found: error
+
   # A tag makes a draft release with the installer, to be checked (and the
   # installer signed) before it is published.
   release:

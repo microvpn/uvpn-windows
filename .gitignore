@@ -1,6 +1,6 @@
 build*/
 *.user
 .vs/
-installer/output/
+installer/output*/
 subprojects/.wraplock
 __pycache__/
