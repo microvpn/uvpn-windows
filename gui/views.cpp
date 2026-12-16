@@ -4,10 +4,15 @@
 
 #include "views.h"
 
+#include <d2d1_3.h>
+#include <shlwapi.h>
+#include <wincodec.h>
+
 #include <algorithm>
 #include <cmath>
 
 #include "format.h"
+#include "resource.h"
 #include "util.h"
 
 using util::widen;
@@ -147,6 +152,82 @@ double ease_in_out(double t)
 
 } // namespace
 
+namespace {
+
+// The flavour's logo (flavour.rc), made once for the device context that
+// draws it: an SVG document, or a PNG as a bitmap.  None in uvpn's flavour
+struct Logo {
+	ID2D1DeviceContext *dc = nullptr;
+	ComPtr<ID2D1SvgDocument> svg;
+	ComPtr<ID2D1Bitmap> png;
+};
+
+Logo &logo(ID2D1DeviceContext *dc)
+{
+	static Logo l;
+	if (!flavour::HAS_LOGO || l.dc == dc)
+		return l;
+	l = Logo{dc};
+	HRSRC res = FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_LOGO), RT_RCDATA);
+	HGLOBAL h = res ? LoadResource(nullptr, res) : nullptr;
+	const BYTE *data = h ? (const BYTE *)LockResource(h) : nullptr;
+	UINT size = res ? SizeofResource(nullptr, res) : 0;
+	if (!data || !size)
+		return l;
+	ComPtr<IStream> st;
+	st.Attach(SHCreateMemStream(data, size));
+	if (!st)
+		return l;
+	if (flavour::LOGO_SVG) {
+		ComPtr<ID2D1DeviceContext5> dc5;
+		if (SUCCEEDED(dc->QueryInterface(IID_PPV_ARGS(&dc5))))
+			dc5->CreateSvgDocument(st.Get(), D2D1::SizeF(100, 100), &l.svg);
+		return l;
+	}
+	ComPtr<IWICImagingFactory> wic;
+	ComPtr<IWICBitmapDecoder> dec;
+	ComPtr<IWICBitmapFrameDecode> frame;
+	ComPtr<IWICFormatConverter> conv;
+	if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+				       IID_PPV_ARGS(&wic))) &&
+	    SUCCEEDED(wic->CreateDecoderFromStream(st.Get(), nullptr, WICDecodeMetadataCacheOnLoad, &dec)) &&
+	    SUCCEEDED(dec->GetFrame(0, &frame)) && SUCCEEDED(wic->CreateFormatConverter(&conv)) &&
+	    SUCCEEDED(conv->Initialize(frame.Get(), GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone,
+				       nullptr, 0, WICBitmapPaletteTypeMedianCut)))
+		dc->CreateBitmapFromWicBitmap(conv.Get(), &l.png);
+	return l;
+}
+
+// The logo, @side DIPs square, centred on @c
+bool draw_logo(Painter &p, D2D1_POINT_2F c, float side, float alpha)
+{
+	Logo &l = logo(p.dc());
+	D2D1_RECT_F box = D2D1::RectF(c.x - side / 2, c.y - side / 2, c.x + side / 2, c.y + side / 2);
+	if (l.png) {
+		p.dc()->DrawBitmap(l.png.Get(), box, alpha);
+		return true;
+	}
+	ComPtr<ID2D1DeviceContext5> dc5;
+	if (!l.svg || FAILED(p.dc()->QueryInterface(IID_PPV_ARGS(&dc5))))
+		return false;
+	l.svg->SetViewportSize(D2D1::SizeF(side, side));
+	D2D1_MATRIX_3X2_F was;
+	p.dc()->GetTransform(&was);
+	p.dc()->SetTransform(D2D1::Matrix3x2F::Translation(box.left, box.top) * was);
+	if (alpha < 1)
+		p.dc()->PushLayer(D2D1::LayerParameters(D2D1::InfiniteRect(), nullptr,
+							D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+							D2D1::IdentityMatrix(), alpha),
+				  nullptr);
+	dc5->DrawSvgDocument(l.svg.Get());
+	if (alpha < 1)
+		p.dc()->PopLayer();
+	p.dc()->SetTransform(was);
+	return true;
+}
+
+} // namespace
+
 void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t, double egg)
 {
 	UINT32 edge = s == OrbState::connected ? col::ORB_ON : s == OrbState::connecting ? col::WARN
@@ -184,6 +265,24 @@ void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t, double egg)
 		if (stops && SUCCEEDED(p.dc()->CreateRadialGradientBrush(
 				     D2D1::RadialGradientBrushProperties(c, {0, 0}, hr, hr), stops.Get(), &halo)))
 			p.dc()->FillEllipse(D2D1::Ellipse(c, hr, hr), halo.Get());
+	}
+	// a flavour with a logo: the logo in a ring, which carries the state as
+	// the diamond's outline does; never uvpn's diamond in a branded build
+	if (flavour::HAS_LOGO) {
+		float rr = r * 0.86f;
+		bool lit = s != OrbState::idle || party;
+		if (lit) {
+			double speed = s == OrbState::connected ? 1.6 : 4.0;
+			float pulse = 0.5f + 0.5f * (float)sin(t * speed);
+			for (int i = 6; i >= 1; i--)
+				p.dc()->DrawEllipse(D2D1::Ellipse(c, rr, rr),
+						    p.brush(edge, 0.035f * (7 - i) * (0.6f + 0.4f * pulse)),
+						    r * (0.065f + i * 0.087f));
+		}
+		p.dc()->DrawEllipse(D2D1::Ellipse(c, rr, rr), p.brush(edge, lit ? 1 : 0.7f), r * 0.07f);
+		draw_logo(p, c, r * 1.12f, lit ? 1 : 0.6f);
+		p.dc()->SetTransform(was);
+		return;
 	}
 	ComPtr<ID2D1PathGeometry> outer = p.diamond(c, r), inner = p.diamond(c, r * 0.43f);
 	if (outer && inner) {
