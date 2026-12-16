@@ -41,6 +41,21 @@ function All-Up([int]$n = 3) {
 	@($p | Where-Object { $_ -match 'state=up' }).Count -ge $n
 }
 
+# All-Up, and every 5 s the peers not up yet, so a slow connect names its
+# server and what uvpn makes of it
+function All-Up-Shown([int]$n = 3) {
+	$p = (Ctl status) -split "`r?`n" | Where-Object { $_ -match '^peer:' }
+	$up = @($p | Where-Object { $_ -match 'state=up' }).Count -ge $n
+	if (-not $up) {
+		if (-not $script:shown) { $script:shown = Get-Date }
+		if (((Get-Date) - $script:shown).TotalSeconds -ge 5) {
+			$script:shown = Get-Date
+			$p | Where-Object { $_ -notmatch 'state=up' } | ForEach-Object { Write-Host "  not yet: $_" }
+		}
+	} else { $script:shown = $null }
+	$up
+}
+
 function Disconnect {
 	Ctl disconnect | Out-Null
 	Wait-Until { (State) -match 'disconnected' } 30 'disconnected'
@@ -241,7 +256,7 @@ Test 'Three servers: split DNS through A and B, the rest through C' {
 	# which WFP filter decides, in the Security log, if DNS leaks
 	auditpol /set /subcategory:"Filtering Platform Connection" /success:enable /failure:enable | Out-Null
 	Ctl connect e2e
-	Wait-Until { All-Up } 240 'all three servers up'
+	Wait-Until { All-Up-Shown } 240 'all three servers up'
 	# how long uvpn took to start
 	(Ctl log) -split "`r?`n" | Where-Object { $_ -match 'uvpn started:|first line came' }
 	$since = Get-Date
