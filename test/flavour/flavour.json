@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "example",
+  "product": "Example VPN",
+  "mode": "managed",
+  "assets": {
+    "logo": "logo.svg",
+    "icon": "icon.png"
+  },
+  "colours": {
+    "accent": "#2F6FEB"
+  },
+  "texts": {
+    "error": {
+      "network": "Cannot reach Example. Check your connection."
+    }
+  },
+  "support": "https://support.example.com/vpn"
+}
