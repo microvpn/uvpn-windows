@@ -452,6 +452,155 @@ Test 'A standard user connects, but cannot add profiles' {
 	}
 }
 
+# Managed mode: the mock provider (test/provider) registered as the
+# provider, run by the service for the user at the console (this runner),
+# driven through --ctl as the GUI drives it; the tunnel is two-servers.conf
+Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
+	$console = (Get-CimInstance Win32_ComputerSystem).UserName
+	if ($console -ne "$env:COMPUTERNAME\$env:USERNAME") {
+		throw "the provider runs for the console's user, $(if ($console) { $console } else { 'nobody' }), not this runner's $env:USERNAME"
+	}
+	$pd = 'C:\Program Files\uvpn\e2e-provider'
+	$mock = Join-Path $env:E2E_BINARIES 'uvpn-mock-provider.exe'
+	New-Item -ItemType Directory -Force $pd | Out-Null
+	Copy-Item $mock $pd
+	Copy-Item "$Dir\two-servers.conf" "$pd\mock-profile.conf"
+	New-ItemProperty -Path HKLM:\SOFTWARE\uvpn -Name Provider -PropertyType String -Force `
+		-Value "$pd\uvpn-mock-provider.exe" | Out-Null
+	function Field([string]$k) {
+		$l = (Ctl status) -split "`r?`n" | Where-Object { $_ -match "^${k}: " } | Select-Object -First 1
+		if ($l) { $l.Substring($k.Length + 2).Trim() } else { '' }
+	}
+	try {
+		Restart-Service uvpn # the provider is read at start
+		Wait-Until { (Field account) -eq 'signed-out' } 30 'the provider saying where it stands'
+		if ((Field managed) -ne '1') { throw "managed: $(Field managed)" }
+
+		# Sign in: the provider connects by itself, as soon as it is signed in
+		Ctl sign-in | Out-Null
+		Wait-Until { (Field account) -eq 'signed-in' -and (All-Up 2) } 120 'signed in and connected by the provider'
+		if ((State) -notmatch '\(managed\)' -or (Field tunnel-owner) -ne 'self') { throw "not the managed tunnel: $(State), owner $(Field tunnel-owner)" }
+		if (-not (Test-Path C:\ProgramData\uvpn\managed.conf)) { throw 'no managed.conf while up' }
+		# the GUI's Connect with a tunnel up is refused (the provider may replace it)
+		$r = Ctl connect
+		if ($r -notmatch 'disconnect first') { throw "a second connect: $r" }
+
+		# a refresh: Sign in again sends the profile again, which replaces
+		# the tunnel (a new uvpn: its uptime starts again)
+		$uptime = { $l = (Ctl status) -split "`r?`n" | Where-Object { $_ -match '^uptime: ' }; if ($l) { [int]($l -replace '^uptime: ', '') } else { 0 } }
+		Start-Sleep 3
+		$before = & $uptime
+		Ctl sign-in | Out-Null
+		Wait-Until { (& $uptime) -lt $before -and (All-Up 2) } 120 'the tunnel replaced'
+		if ((State) -notmatch '\(managed\)') { throw "after the replace: $(State)" }
+
+		# Disconnect: stopped, the provider told, nothing left; it stays
+		# down
+		Disconnect
+		if ((Field tunnel-reason) -ne 'user') { throw "tunnel-reason after disconnect: $(Field tunnel-reason)" }
+		if (Test-Path C:\ProgramData\uvpn\managed.conf) { throw 'managed.conf left after disconnect' }
+		Start-Sleep 5
+		if ((State) -notmatch 'disconnected') { throw "up again after the user's disconnect: $(State)" }
+		Assert-Clean 'after a managed disconnect'
+		# Connect lets it go
+		Ctl connect | Out-Null
+		Wait-Until { All-Up 2 } 120 'connected again after Connect'
+
+		# A tunnel that ends by itself (uvpn gone): the GUI says why, and
+		# it stays down until Connect
+		Stop-Process -Name uvpn -Force
+		Wait-Until { (State) -match 'disconnected' -and (Field tunnel-reason) -eq 'error' } 30 'the tunnel ended by itself'
+		"ended by itself: $(Field tunnel-text)"
+		Start-Sleep 3
+		if ((State) -notmatch 'disconnected') { throw "up again after it ended: $(State)" }
+		Ctl connect | Out-Null
+		Wait-Until { All-Up 2 } 120 'connected again after Connect'
+
+		# Sign out while up: the tunnel goes first, and stays down
+		Ctl sign-out | Out-Null
+		Wait-Until { (Field account) -eq 'signed-out' -and (State) -match 'disconnected' } 30 'signed out'
+		if ((Field tunnel-reason) -ne 'signed-out') { throw "tunnel-reason after sign-out: $(Field tunnel-reason)" }
+		Start-Sleep 5
+		if ((State) -notmatch 'disconnected') { throw "up again after sign-out: $(State)" }
+		Assert-Clean 'after a managed sign-out'
+
+		# A provider that exits is started again
+		$restart = {
+			param($what)
+			$old = (Get-Process uvpn-mock-provider).Id
+			Stop-Process -Id $old -Force
+			Wait-Until { $p = Get-Process uvpn-mock-provider -ErrorAction SilentlyContinue; $p -and $p.Id -ne $old -and (Field account) -eq 'signed-out' } 30 $what
+		}
+		& $restart 'the provider started again'
+
+		# Sign in in the browser, as a real provider does: it opens its own
+		# page (here one it serves on 127.0.0.1) and waits for the answer
+		New-Item -ItemType File -Force "$pd\mock-signin" | Out-Null
+		& $restart 'the provider started again, signing in in the browser' # it reads the flag at start
+		$signin = {
+			Ctl sign-in | Out-Null
+			Wait-Until { (Field account) -eq 'signing-in' -and (Field account-text) -match 'http://127\.0\.0\.1:\d+/' } 30 'its sign-in page' | Write-Host
+			$p = [regex]::Match((Field account-text), 'http://127\.0\.0\.1:\d+/').Value
+			if ((Invoke-WebRequest $p -UseBasicParsing -TimeoutSec 10).Content -notmatch 'Approve') { throw "the sign-in page: $p" }
+			$p
+		}
+		$p = & $signin
+		Invoke-WebRequest "${p}deny" -UseBasicParsing -TimeoutSec 10 | Out-Null
+		Wait-Until { (Field account) -eq 'signed-out' -and (Field account-error) -eq 'denied' } 30 'refused in the browser'
+		$p = & $signin
+		Invoke-WebRequest "${p}approve" -UseBasicParsing -TimeoutSec 10 | Out-Null
+		Wait-Until { (Field account) -eq 'signed-in' -and (All-Up 2) } 120 'signed in in the browser, and connected'
+		"signed in at $p"
+
+		# Its controller, polled while the tunnel is its own (mock-state is
+		# the answer): a revoked device signs out, which ends the tunnel,
+		# and the provider does not bring it back
+		Set-Content "$pd\mock-state" 'revoked'
+		Wait-Until { (State) -match 'disconnected' -and (Field account-error) -eq 'revoked' -and (Field tunnel-reason) -eq 'signed-out' } 30 'the tunnel ended by its controller'
+		if ((Field account-enrolled) -eq '1') { throw 'still enrolled after revoked' }
+		Start-Sleep 5
+		if ((State) -notmatch 'disconnected') { throw "up again after revoked: $(State)" }
+		if ((Field account-text) -notmatch 'removed') { throw "no reason given: $(Field account-text)" }
+		# an expired session: signed out, still enrolled
+		Remove-Item "$pd\mock-state"
+		$p = & $signin
+		Invoke-WebRequest "${p}approve" -UseBasicParsing -TimeoutSec 10 | Out-Null
+		Wait-Until { All-Up 2 } 120 'connected after signing in again'
+		Set-Content "$pd\mock-state" 'expired'
+		Wait-Until { (State) -match 'disconnected' -and (Field account-error) -eq 'expired' } 30 'the session ended as expired'
+		if ((Field account-enrolled) -ne '1') { throw 'not enrolled after expired' }
+		Remove-Item "$pd\mock-state", "$pd\mock-signin"
+		Assert-Clean 'after the controller ended the session'
+
+		# Another user: someone else's VPN, nothing to steer
+		$user = 'uvpne2em'
+		$pw = [Convert]::ToBase64String((1..18 | ForEach-Object { [byte](Get-Random -Max 256) })) + 'aA1!'
+		$sec = ConvertTo-SecureString $pw -AsPlainText -Force
+		New-LocalUser $user -Password $sec -AccountNeverExpires | Out-Null
+		try {
+			$cred = [pscredential]::new("$env:COMPUTERNAME\$user", $sec)
+			function As-Other([string[]]$a) {
+				$o = Join-Path $env:TEMP "e2e-other-$([guid]::NewGuid()).txt"
+				$p = Start-Process $c -ArgumentList (@('--ctl') + $a) -Credential $cred -Wait -PassThru `
+					-RedirectStandardOutput $o -RedirectStandardError "$o.err" -WorkingDirectory C:\Users\Public
+				[pscustomobject]@{ Code = $p.ExitCode; Out = (Get-Content $o, "$o.err" -Raw -ErrorAction SilentlyContinue) -join '' }
+			}
+			$r = As-Other @('status')
+			if ($r.Out -notmatch 'managed: other') { throw "another user's status: $($r.Out)" }
+			$r = As-Other @('sign-in')
+			if ($r.Code -eq 0) { throw "another user signed in: $($r.Out)" }
+			"another user: managed: other; sign-in refused: $($r.Out.Trim())"
+		} finally {
+			Remove-LocalUser $user -ErrorAction SilentlyContinue
+		}
+	} finally {
+		Remove-ItemProperty -Path HKLM:\SOFTWARE\uvpn -Name Provider -ErrorAction SilentlyContinue
+		Restart-Service uvpn
+		Remove-Item $pd -Recurse -Force -ErrorAction SilentlyContinue
+	}
+	if ((Ctl status) -match 'managed:') { throw 'still managed after the provider was removed' }
+}
+
 Ctl remove e2e | Out-Null
 Ctl remove e2e-split | Out-Null
 Ctl remove e2e-halves | Out-Null
