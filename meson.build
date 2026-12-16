@@ -122,3 +122,10 @@ test('gui', executable('uvpn-gui-test',
 
 subdir('gui')
 
+# A mock provider for managed mode's tests: a portable core (no platform in
+# it) and a Windows shell on the service's channel.  Never installed.
+mock_provider = executable('uvpn-mock-provider',
+  'test/provider/mock_main.c', 'test/provider/mock_core.c',
+  c_args              : win_args,
+  dependencies        : [cc.find_library('ole32'), cc.find_library('shell32'),
+                         cc.find_library('ws2_32')])

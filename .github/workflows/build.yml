@@ -102,6 +102,7 @@ jobs:
             build/uvpn-service.exe
             build/gui/uvpn-gui.exe
             build/subprojects/uvpn/uvpn.exe
+            build/uvpn-mock-provider.exe
           if-no-files-found: error
 
       # The example flavour (test/flavour: managed, its own name, logo and
