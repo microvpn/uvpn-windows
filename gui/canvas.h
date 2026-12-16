@@ -36,6 +36,11 @@ constexpr UINT32 TEXT_DIM = 0xa8adb5;
 
 D2D1_COLOR_F rgb(UINT32 c, float alpha = 1.0f);
 
+// Text on a fill of @bg: near-black or white, whichever reads better
+// (the larger WCAG contrast), so a flavour's accent of any brightness
+// keeps its button's label readable
+UINT32 text_on(UINT32 bg);
+
 // Dark title bar and Mica, with the frame over the whole client area.
 // Windows 11 22H2 and later; nothing on earlier (the window stays opaque
 // where the canvas fills it).

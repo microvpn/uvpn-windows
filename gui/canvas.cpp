@@ -7,6 +7,7 @@
 #include <dwmapi.h>
 
 #include <algorithm>
+#include <cmath>
 
 namespace canvas {
 
@@ -31,6 +32,34 @@ constexpr int BACKDROP_ACRYLIC = 3;   // DWMSBT_TRANSIENTWINDOW
 D2D1_COLOR_F rgb(UINT32 c, float alpha)
 {
 	return D2D1::ColorF(c, alpha);
+}
+
+namespace {
+
+// WCAG 2's relative luminance of 0xRRGGBB
+double luminance(UINT32 c)
+{
+	double l = 0;
+	const double w[3] = {0.2126, 0.7152, 0.0722};
+	for (int i = 0; i < 3; i++) {
+		double v = ((c >> (16 - 8 * i)) & 0xff) / 255.0;
+		l += w[i] * (v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4));
+	}
+	return l;
+}
+
+double contrast(UINT32 a, UINT32 b)
+{
+	double la = luminance(a), lb = luminance(b);
+	return (std::max(la, lb) + 0.05) / (std::min(la, lb) + 0.05);
+}
+
+} // namespace
+
+UINT32 text_on(UINT32 bg)
+{
+	constexpr UINT32 DARK = 0x0b1a13, LIGHT = 0xffffff;
+	return contrast(bg, DARK) >= contrast(bg, LIGHT) ? DARK : LIGHT;
 }
 
 void use_mica(HWND w, bool main_window)
