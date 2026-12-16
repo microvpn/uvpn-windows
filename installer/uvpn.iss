@@ -12,15 +12,14 @@
 ; `uvpn-service --install`, which installs the driver, creates the adapter
 ; and registers and starts the service; uninstall runs --uninstall.
 
-; The flavour's product, AppId and icon (flavour/flavour.py, in BuildDir)
-#include BuildDir + "\flavour.iss"
-
 #ifndef AppVersion
   #define AppVersion "0.1.3"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\build"
 #endif
+; The flavour's product, AppId and icon (flavour/flavour.py, in BuildDir)
+#include BuildDir + "\flavour.iss"
 #ifndef OutputName
   #define OutputName FlavourId + "-" + AppVersion + "-setup"
 #endif
