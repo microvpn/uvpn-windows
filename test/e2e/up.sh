@@ -99,6 +99,22 @@ for X in A B C D E; do
 	echo "server$X: ${IP[$X]}"
 done
 
+# Running is not ready: wait for each server's user data to finish (its
+# console's "e2e server X ready"), so a slow boot shows here, not as a
+# slow first connect.  Late, the run goes on: the tests wait too
+t0=$SECONDS
+for X in A B C D E; do
+	until aws ec2 get-console-output --instance-id ${ID[$X]} --latest --output text 2>/dev/null |
+		grep -aq "e2e server $X ready"; do
+		if [ $((SECONDS - t0)) -gt 300 ]; then
+			echo "::warning::server$X not ready after 300 s"
+			break
+		fi
+		sleep 3
+	done
+	echo "server$X ready, $((SECONDS - t0)) s after running"
+done
+
 # the client side
 peer() { # X
 	cat <<P
