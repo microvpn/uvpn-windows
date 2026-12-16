@@ -53,6 +53,19 @@ service_res = winmod.compile_resources('service/uvpn-service.rc',
   include_directories : rc_inc,
   depend_files        : files('common/version.rc'))
 
+# The flavour (flavour/flavour.py): the GUI's mode, texts, colours, logo
+# and icon, and the installer's product, checked and generated at build time
+python = find_program('python3', 'python')
+flavour_dir = get_option('flavour') == '' ? meson.project_source_root() / 'flavour' / 'uvpn' : get_option('flavour')
+flavour_gen = custom_target('flavour',
+  output       : ['flavour.h', 'flavour.rc', 'flavour.iss'],
+  command      : [python, '-I', files('flavour/flavour.py'), 'gen', flavour_dir, '@OUTDIR@'],
+  depend_files : [flavour_dir / 'flavour.json'],
+  build_by_default : true)
+
+test('flavour', python,
+  args : ['-I', files('flavour/flavour.py'), 'vectors', files('test/vectors/flavour.json')])
+
 executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',

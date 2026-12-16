@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: MPL-2.0
+# Copyright (C) 2026 OpenVPN Inc.
+# Author: Lev Stipakov <lev@lestisoftware.fi>
+
+option('flavour', type : 'string', value : '',
+  description : 'The flavour folder, with its flavour.json and assets (uvpn\'s docs/GUI-CONTRACT.md); empty: flavour/uvpn')
