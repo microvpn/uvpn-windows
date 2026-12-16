@@ -70,6 +70,17 @@ test('flavour', python,
 # checks and applies uvpn's net-set with the same code uvpn builds it with
 netset_dep = uvpn_proj.get_variable('netset_dep')
 
+# phost: the host's side of a provider, portable C; meant for uvpn next to
+# netset.c (a dependency as netset_dep is), here until it moves
+phost_dep = declare_dependency(
+  link_with           : static_library('phost', 'phost/phost.c'),
+  include_directories : include_directories('phost'))
+test('phost', executable('uvpn-phost-test', 'test/phost_test.c', dependencies : phost_dep))
+# its fuzz target, on generated inputs in every build; with clang,
+# -fsanitize=fuzzer,address builds the same file for libFuzzer
+test('phost-fuzz', executable('uvpn-phost-fuzz',
+  'test/fuzz/phost_fuzz.c', 'test/fuzz/phost_fuzz_main.c', dependencies : phost_dep))
+
 executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
