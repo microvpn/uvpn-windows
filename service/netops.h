@@ -30,40 +30,27 @@ public:
 	};
 	virtual IfInfo ifinfo() const = 0;
 
-	// The operations: NO_ERROR, or a Win32 error.  Arguments are checked
-	// by the caller (helper.cpp).
-	virtual DWORD set_mtu(ULONG mtu) = 0;
-	virtual DWORD addr_add(const SOCKADDR_INET &a, int prefix) = 0;
-	virtual DWORD addr_del(const SOCKADDR_INET &a, int prefix) = 0;
-	virtual DWORD route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_INET *gw,
-				ULONG metric) = 0;
-	virtual DWORD route_del(const SOCKADDR_INET &dst, int prefix) = 0;
-	// @gw: the tunnel's gateway per family (v4, v6), unused if !@fam
-	virtual DWORD redirect_on(const std::vector<SOCKADDR_INET> &remotes,
-				  const SOCKADDR_INET gw[2], const bool fam[2]) = 0;
-	virtual void redirect_off() = 0;
-	// uvpn connects to the server @a (notice-peer addr): a route through
-	// the tunnel that covers it, now or later, gets a host route to it
-	// outside the tunnel first, as redirect_on()'s do
-	virtual void server_seen(const SOCKADDR_INET &a) = 0;
-	virtual DWORD dns_set(const std::string &name, const std::vector<std::string> &servers,
-			      const std::vector<std::string> &domains) = 0;
-	virtual bool dns_clear(const std::string &name) = 0;
-	// The DNS block for @name: DNS (port 53) is blocked outside the
-	// adapter while any name has a block
-	virtual DWORD dns_block(const std::string &name) = 0;
-	virtual bool dns_unblock(const std::string &name) = 0;
-
-	// What this session added, for the helper's checks
-	struct Addr {
-		SOCKADDR_INET a;
-		int prefix;
-	};
-	virtual const std::vector<Addr> &addrs() const = 0;
-	virtual size_t route_count() const = 0;
-	virtual bool redirecting() const = 0;
-	virtual size_t dns_count() const = 0;
-	virtual bool has_dns(const std::string &name) const = 0;
-	virtual size_t block_count() const = 0;
-	virtual bool has_block(const std::string &name) const = 0;
+	// net-set's records (netset.h in uvpn), each added or removed by
+	// netset_apply(): NO_ERROR, or a Win32 error.  Adding makes the
+	// record the one for its key (an address; a route's destination; a
+	// family's redirect; a DNS record's domains), replacing one there.
+	// The set was checked as a whole before (netset_check()).
+	virtual DWORD addr(bool add, const SOCKADDR_INET &a, int prefix) = 0;
+	// A peer's transport address: kept outside the tunnel while a route
+	// or redirect would take it in
+	virtual DWORD bypass(bool add, const SOCKADDR_INET &a) = 0;
+	// @gw: null for on-link
+	virtual DWORD route(bool add, const SOCKADDR_INET &dst, int prefix,
+			    const SOCKADDR_INET *gw) = 0;
+	// The default route of a family (@v6) into the tunnel, via @gw (null:
+	// on-link)
+	virtual DWORD redirect(bool add, bool v6, const SOCKADDR_INET *gw) = 0;
+	// @domains: none for all names
+	virtual DWORD dns(bool add, const std::vector<std::string> &servers,
+			  const std::vector<std::string> &domains) = 0;
+	// DNS (port 53) blocked outside the adapter
+	virtual DWORD dns_block(bool add) = 0;
+	// After a net-set: host routes outside the tunnel for exactly the
+	// bypass addresses a route or redirect covers
+	virtual void settle() = 0;
 };

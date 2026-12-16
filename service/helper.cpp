@@ -13,39 +13,23 @@
 #include <set>
 
 #include "helper.h"
+#include "netset.h"
 #include "util.h"
 
 using proto::Msg;
 
 namespace {
 
-constexpr int VERSION = 2;
-constexpr size_t MAX_ADDRS = 16, MAX_ROUTES = 256, MAX_REMOTES = 8;
-constexpr size_t MAX_DNS_NAMES = 8, MAX_DNS_SERVERS = 8, MAX_DNS_DOMAINS = 8;
+constexpr int VERSION = 3;
+// a peer's settings in notice-peer, for the status: its DNS servers and
+// domains across its DNS records (8 of 8 each), its routes
+constexpr size_t MAX_LIST = 64, MAX_ROUTES = 256;
 
 // An error reply: an errno name from the spec's set and a message for the log
 struct Fail {
 	const char *err;
 	std::string msg;
 };
-
-const char *errno_of(DWORD e)
-{
-	switch (e) {
-	case ERROR_OBJECT_ALREADY_EXISTS:
-	case ERROR_ALREADY_EXISTS:
-		return "EEXIST";
-	case ERROR_NOT_FOUND:
-	case ERROR_FILE_NOT_FOUND:
-		return "ENOENT";
-	case ERROR_ACCESS_DENIED:
-		return "EPERM";
-	case ERROR_INVALID_PARAMETER:
-		return "EINVAL";
-	default:
-		return "EIO";
-	}
-}
 
 bool parse_addr(const std::string &s, SOCKADDR_INET *a)
 {
@@ -66,43 +50,6 @@ bool parse_addr(const std::string &s, SOCKADDR_INET *a)
 int max_prefix(const SOCKADDR_INET &a)
 {
 	return a.si_family == AF_INET6 ? 128 : 32;
-}
-
-// Not usable on the tunnel: unspecified, loopback, multicast, link-local
-// (and IPv4 broadcast, IPv4-mapped IPv6).
-bool special(const SOCKADDR_INET &a)
-{
-	if (a.si_family == AF_INET) {
-		const uint8_t *b = (const uint8_t *)&a.Ipv4.sin_addr;
-		uint32_t v = (uint32_t)b[0] << 24 | b[1] << 16 | b[2] << 8 | b[3];
-		return v == 0 || b[0] == 127 || b[0] >= 224 || (b[0] == 169 && b[1] == 254);
-	}
-	const IN6_ADDR *s = &a.Ipv6.sin6_addr;
-	return IN6_IS_ADDR_UNSPECIFIED(s) || IN6_IS_ADDR_LOOPBACK(s) ||
-	       IN6_IS_ADDR_MULTICAST(s) || IN6_IS_ADDR_LINKLOCAL(s) || IN6_IS_ADDR_V4MAPPED(s);
-}
-
-// @a with the bits past @prefix cleared
-SOCKADDR_INET masked(SOCKADDR_INET a, int prefix)
-{
-	uint8_t *b = a.si_family == AF_INET ? (uint8_t *)&a.Ipv4.sin_addr
-					    : (uint8_t *)&a.Ipv6.sin6_addr;
-	int len = a.si_family == AF_INET ? 4 : 16;
-	for (int i = 0; i < len; i++) {
-		int keep = prefix - i * 8;
-		b[i] &= keep >= 8 ? 0xff : keep <= 0 ? 0 : (uint8_t)(0xff << (8 - keep));
-	}
-	return a;
-}
-
-bool same_net(const SOCKADDR_INET &a, const SOCKADDR_INET &b, int prefix)
-{
-	if (a.si_family != b.si_family)
-		return false;
-	SOCKADDR_INET x = masked(a, prefix), y = masked(b, prefix);
-	return a.si_family == AF_INET
-		       ? x.Ipv4.sin_addr.s_addr == y.Ipv4.sin_addr.s_addr
-		       : !memcmp(&x.Ipv6.sin6_addr, &y.Ipv6.sin6_addr, sizeof(x.Ipv6.sin6_addr));
 }
 
 bool parse_int(const std::string &s, long lo, long hi, long *v)
@@ -173,10 +120,50 @@ private:
 	const Msg &m_;
 };
 
-void check(DWORD err, const std::string &what)
+
+// "a,b,c": at most @max items, none empty
+std::vector<std::string> list(const std::string &s, size_t max)
 {
-	if (err != NO_ERROR)
-		throw Fail{errno_of(err), what + ": " + util::win_error(err)};
+	std::vector<std::string> v;
+	size_t i = 0;
+	for (;;) {
+		size_t j = s.find(',', i);
+		v.push_back(s.substr(i, j == std::string::npos ? j : j - i));
+		if (v.back().empty() || v.size() > max)
+			throw Fail{"EINVAL", "bad list '" + s.substr(0, 64) + "'"};
+		if (j == std::string::npos)
+			return v;
+		i = j + 1;
+	}
+}
+
+// "address/prefix"
+void check_prefix(const std::string &s)
+{
+	size_t slash = s.find('/');
+	long prefix;
+	SOCKADDR_INET a;
+	if (slash == std::string::npos || !parse_addr(s.substr(0, slash), &a) ||
+	    !parse_int(s.substr(slash + 1), 0, max_prefix(a), &prefix))
+		throw Fail{"EINVAL", "bad route '" + s.substr(0, 64) + "'"};
+}
+
+SOCKADDR_INET sockaddr(const netset_ip &ip)
+{
+	SOCKADDR_INET a = {};
+	a.si_family = (ADDRESS_FAMILY)ip.fam;
+	if (ip.fam == AF_INET)
+		memcpy(&a.Ipv4.sin_addr, ip.b, 4);
+	else
+		memcpy(&a.Ipv6.sin6_addr, ip.b, 16);
+	return a;
+}
+
+std::string ip_str(const netset_ip &ip)
+{
+	char s[INET6_ADDRSTRLEN] = "";
+	InetNtopA(ip.fam, ip.b, s, sizeof(s));
+	return s;
 }
 
 // A domain for an NRPT rule
@@ -220,7 +207,123 @@ void check_peer(const Req &r)
 		throw Fail{"EINVAL", "bad peer"};
 }
 
+// netset_apply()'s operations, on the helper's NetOps; the first error
+// is kept for the reply.  An add and a replace are one here: what NetOps
+// adds is on uvpn's own adapter, or a host route outside it only where
+// the system has none (NetConfig::bypass_add), so nothing of the system's
+// is taken over and none is reported as there already (netset's 1)
+struct Apply {
+	NetOps &net;
+	DWORD err = NO_ERROR;
+	std::string what;
+
+	static Apply &of(void *ctx) { return *static_cast<Apply *>(ctx); }
+	int done(DWORD e, const std::string &w)
+	{
+		if (e == NO_ERROR)
+			return 0;
+		if (err == NO_ERROR) {
+			err = e;
+			what = w;
+		}
+		return -1;
+	}
+};
+
+const netset_ops APPLY_OPS = {
+	[](void *ctx, netset_op op, const netset_addr *a) {
+		Apply &x = Apply::of(ctx);
+		return x.done(x.net.addr(op != NETSET_REMOVE, sockaddr(a->ip), a->prefix),
+			      "address " + ip_str(a->ip));
+	},
+	[](void *ctx, netset_op op, const netset_ip *a) {
+		Apply &x = Apply::of(ctx);
+		return x.done(x.net.bypass(op != NETSET_REMOVE, sockaddr(*a)), "bypass " + ip_str(*a));
+	},
+	[](void *ctx, netset_op op, const netset_route *r) {
+		Apply &x = Apply::of(ctx);
+		SOCKADDR_INET gw = sockaddr(r->gw);
+		return x.done(x.net.route(op != NETSET_REMOVE, sockaddr(r->dst), r->prefix,
+					  r->gw.fam ? &gw : nullptr),
+			      "route " + ip_str(r->dst) + "/" + std::to_string(r->prefix));
+	},
+	[](void *ctx, netset_op op, const netset_redirect *r) {
+		Apply &x = Apply::of(ctx);
+		SOCKADDR_INET gw = sockaddr(r->gw);
+		return x.done(x.net.redirect(op != NETSET_REMOVE, r->fam == AF_INET6, r->gw.fam ? &gw : nullptr),
+			      "redirect");
+	},
+	[](void *ctx, netset_op op, const netset_dns *d) {
+		Apply &x = Apply::of(ctx);
+		std::vector<std::string> servers, domains;
+		for (int i = 0; i < d->nservers; i++)
+			servers.push_back(ip_str(d->servers[i]));
+		for (int i = 0; i < d->ndomains; i++)
+			domains.push_back(d->domains[i]);
+		return x.done(x.net.dns(op != NETSET_REMOVE, servers, domains), "DNS");
+	},
+	[](void *ctx, netset_op op) {
+		Apply &x = Apply::of(ctx);
+		return x.done(x.net.dns_block(op != NETSET_REMOVE), "DNS block");
+	},
+};
+
 } // namespace
+
+Helper::Helper(NetOps &net, Notice notice)
+	: net_(net), notice_(std::move(notice)), in_force_(new netset)
+{
+	netset_init(in_force_.get());
+}
+
+Helper::~Helper() = default;
+
+// The complete settings uvpn wants in force, one record a line: checked
+// as a whole, then the difference to what is in force applied, adds
+// before removes.  A failed add stops it: what went in stays, nothing is
+// removed, so the tunnel has too much rather than too little, and uvpn
+// ends the session whose settings failed and sends the set again
+int Helper::net_set(const Msg &req)
+{
+	if (!req.body.empty())
+		throw Fail{"EINVAL", "unexpected body"};
+	std::unique_ptr<netset> want(new netset);
+	netset_init(want.get());
+	for (auto &f : req.fields) {
+		if (f.first == "op" || f.first == "id")
+			continue;
+		if (netset_parse(want.get(), f.first.c_str(), f.second.c_str()) < 0)
+			throw Fail{"EINVAL", "bad " + f.first.substr(0, 32) + " '" +
+						     f.second.substr(0, 64) + "'"};
+	}
+	char err[256] = "";
+	if (netset_check(want.get(), err, sizeof(err)) < 0)
+		throw Fail{"EINVAL", err};
+	return apply(*want);
+}
+
+int Helper::apply(const netset &want)
+{
+	Apply x{net_};
+	int n = netset_apply(in_force_.get(), &want, &APPLY_OPS, &x);
+	net_.settle();
+	if (n < 0)
+		throw Fail{"EIO", (x.err ? x.what + ": " + util::win_error(x.err)
+					 : std::string("no room")) +
+					  " (applied in part, nothing removed)"};
+	return n;
+}
+
+void Helper::clear()
+{
+	netset none;
+	netset_init(&none);
+	try {
+		apply(none);
+	} catch (const Fail &) {
+		// what a failed remove left, NetConfig's end() removes
+	}
+}
 
 Msg Helper::handle(const Msg &req)
 {
@@ -259,140 +362,10 @@ Msg Helper::handle(const Msg &req)
 			return reply;
 		}
 
-		if (op == "link-up") {
-			Req r(req, {});
-			// the adapter is up as long as uvpn holds its device
-		} else if (op == "mtu") {
-			Req r(req, {"mtu"});
-			check(net_.set_mtu((ULONG)r.num("mtu", 576, 65535)), "mtu");
-		} else if (op == "addr-add" || op == "addr-del") {
-			Req r(req, {"addr", "prefix"});
-			SOCKADDR_INET a = r.addr("addr");
-			int prefix = (int)r.num("prefix", 1, max_prefix(a));
-			if (special(a))
-				throw Fail{"EINVAL", "address " + r.str("addr") + " not allowed"};
-			if (op == "addr-add") {
-				if (net_.addrs().size() >= MAX_ADDRS)
-					throw Fail{"ENOSPC", "too many addresses"};
-				check(net_.addr_add(a, prefix), "address " + r.str("addr"));
-			} else {
-				check(net_.addr_del(a, prefix), "address " + r.str("addr"));
-			}
-		} else if (op == "route-add") {
-			Req r(req, {"dst", "prefix", "gateway", "metric"});
-			SOCKADDR_INET dst = r.addr("dst");
-			int prefix = (int)r.num("prefix", 0, max_prefix(dst));
-			if (prefix == 0)
-				throw Fail{"EPERM", "the default route is not allowed: use redirect-on"};
-			dst = masked(dst, prefix);
-			if (special(dst))
-				throw Fail{"EINVAL", "route to " + r.str("dst") + " not allowed"};
-			SOCKADDR_INET gw;
-			bool have_gw = r.has("gateway");
-			if (have_gw) {
-				gw = r.addr("gateway");
-				bool inside = false;
-				for (auto &x : net_.addrs())
-					inside |= same_net(x.a, gw, x.prefix);
-				if (gw.si_family != dst.si_family || !inside)
-					throw Fail{"EINVAL", "gateway " + r.str("gateway") +
-								     " is not on the tunnel"};
-			}
-			ULONG metric = r.has("metric") ? (ULONG)r.num("metric", 0, 9999) : 0;
-			if (net_.route_count() >= MAX_ROUTES)
-				throw Fail{"ENOSPC", "too many routes"};
-			check(net_.route_add(dst, prefix, have_gw ? &gw : nullptr, metric),
-			      "route " + r.str("dst") + "/" + std::to_string(prefix));
-		} else if (op == "route-del") {
-			Req r(req, {"dst", "prefix"});
-			SOCKADDR_INET dst = r.addr("dst");
-			int prefix = (int)r.num("prefix", 0, max_prefix(dst));
-			check(net_.route_del(masked(dst, prefix), prefix),
-			      "route " + r.str("dst") + "/" + std::to_string(prefix));
-		} else if (op == "redirect-on") {
-			Req r(req, {"gw4", "gw6", "ipv4", "ipv6"}, {"remote"});
-			bool fam[2] = {r.flag("ipv4"), r.flag("ipv6")};
-			if (!fam[0] && !fam[1])
-				throw Fail{"EINVAL", "neither ipv4 nor ipv6"};
-			SOCKADDR_INET gw[2] = {};
-			for (int v6 = 0; v6 < 2; v6++) {
-				if (!fam[v6])
-					continue;
-				const char *k = v6 ? "gw6" : "gw4";
-				gw[v6] = r.addr(k);
-				bool inside = false;
-				for (auto &x : net_.addrs())
-					inside |= same_net(x.a, gw[v6], x.prefix);
-				if (gw[v6].si_family != (v6 ? AF_INET6 : AF_INET) || !inside)
-					throw Fail{"EINVAL", std::string(k) + " is not on the tunnel"};
-			}
-			std::vector<std::string> rs = r.all("remote");
-			if (rs.empty() || rs.size() > MAX_REMOTES)
-				throw Fail{"EINVAL", "one to " + std::to_string(MAX_REMOTES) +
-							     " remotes"};
-			std::vector<SOCKADDR_INET> remotes;
-			for (auto &s : rs) {
-				SOCKADDR_INET a = Req::addr_of("remote", s);
-				if (special(a))
-					throw Fail{"EINVAL", "remote " + s + " not allowed"};
-				remotes.push_back(a);
-			}
-			check(net_.redirect_on(remotes, gw, fam), "redirect");
-		} else if (op == "redirect-off") {
-			Req r(req, {});
-			if (!net_.redirecting())
-				throw Fail{"ENOENT", "not redirecting"};
-			net_.redirect_off();
-		} else if (op == "dns-set") {
-			Req r(req, {"name"}, {"server", "domain"});
-			std::string name = r.str("name");
-			if (!valid_label(name))
-				throw Fail{"EINVAL", "bad name"};
-			std::vector<std::string> servers = r.all("server"), domains = r.all("domain");
-			if (servers.empty() || servers.size() > MAX_DNS_SERVERS)
-				throw Fail{"EINVAL", "one to " + std::to_string(MAX_DNS_SERVERS) +
-							     " servers"};
-			if (domains.size() > MAX_DNS_DOMAINS)
-				throw Fail{"EINVAL", "too many domains"};
-			for (auto &s : servers) {
-				SOCKADDR_INET a = Req::addr_of("server", s);
-				if (special(a))
-					throw Fail{"EINVAL", "server " + s + " not allowed"};
-			}
-			for (auto &d : domains)
-				if (!valid_domain(d))
-					throw Fail{"EINVAL", "bad domain '" + d + "'"};
-			if (!net_.has_dns(name) && net_.dns_count() >= MAX_DNS_NAMES)
-				throw Fail{"ENOSPC", "too many DNS names"};
-			check(net_.dns_set(name, servers, domains), "DNS for " + name);
-		} else if (op == "dns-clear") {
-			Req r(req, {"name"});
-			if (!net_.dns_clear(r.str("name")))
-				throw Fail{"ENOENT", "no DNS for that name"};
-		} else if (op == "dns-block") {
-			Req r(req, {"name"});
-			std::string name = r.str("name");
-			if (!valid_label(name))
-				throw Fail{"EINVAL", "bad name"};
-			if (!net_.has_block(name) && net_.block_count() >= MAX_DNS_NAMES)
-				throw Fail{"ENOSPC", "too many DNS block names"};
-			check(net_.dns_block(name), "DNS block for " + name);
-		} else if (op == "dns-unblock") {
-			Req r(req, {"name"});
-			if (!net_.dns_unblock(r.str("name")))
-				throw Fail{"ENOENT", "no DNS block for that name"};
-		} else if (op == "notice-connected") {
-			Req r(req, keys({"name", "remote", "addr4", "addr6", "gw4", "gw6"}));
-			if (!valid_label(r.str("name")))
-				throw Fail{"EINVAL", "bad name"};
-			check_peer(r);
-			notice_(req);
-		} else if (op == "notice-disconnected") {
-			Req r(req, keys({"name"}));
-			if (!valid_label(r.str("name")))
-				throw Fail{"EINVAL", "bad name"};
-			check_peer(r);
-			notice_(req);
+		if (op == "net-set") {
+			int n = net_set(req);
+			reply.set("status", "ok").set("changed", std::to_string(n));
+			return reply;
 		} else if (op == "notice-auth-pending") {
 			Req r(req, keys({"name", "url", "challenge", "echo", "timeout"}));
 			if (!valid_label(r.str("name")))
@@ -404,12 +377,13 @@ Msg Helper::handle(const Msg &req)
 			for (const char *k : {"rx-bytes", "tx-bytes", "rx-packets", "tx-packets"})
 				if (r.has(k) && !parse_u64(r.str(k)))
 					throw Fail{"EINVAL", std::string("bad ") + k};
-			if (r.has("peer"))
-				check_peer(r);
+			// a peer's counters: there is no total
+			if (!valid_label(r.str("peer")))
+				throw Fail{"EINVAL", "bad peer"};
 			notice_(req);
 		} else if (op == "notice-peer") {
 			Req r(req, {"peer", "kind", "state", "remote", "proto", "addr", "vpn4", "vpn6",
-				    "retry"});
+				    "retry", "redirect4", "redirect6", "dns", "domains", "routes"});
 			if (!valid_label(r.str("peer")))
 				throw Fail{"EINVAL", "bad peer"};
 			static const std::set<std::string> kinds{"server", "mesh"},
@@ -422,19 +396,29 @@ Msg Helper::handle(const Msg &req)
 				throw Fail{"EINVAL", "bad remote"};
 			if (r.has("proto") && r.str("proto") != "udp" && r.str("proto") != "tcp")
 				throw Fail{"EINVAL", "bad proto"};
-			SOCKADDR_INET peer_addr = {};
 			if (r.has("addr"))
-				peer_addr = r.addr("addr");
+				r.addr("addr");
 			if (r.has("vpn4") && r.addr("vpn4").si_family != AF_INET)
 				throw Fail{"EINVAL", "bad vpn4"};
 			if (r.has("vpn6") && r.addr("vpn6").si_family != AF_INET6)
 				throw Fail{"EINVAL", "bad vpn6"};
 			if (r.has("retry"))
 				r.num("retry", 0, 86400);
-			// keep the tunnel from carrying itself (a route to the
-			// server's own network)
-			if (r.has("addr") && !special(peer_addr))
-				net_.server_seen(peer_addr);
+			// what uvpn applies for this peer, shown in the status;
+			// the helper acts only on net-set
+			for (const char *k : {"redirect4", "redirect6"})
+				if (r.has(k))
+					r.num(k, 0, 1);
+			if (r.has("dns"))
+				for (auto &x : list(r.str("dns"), MAX_LIST))
+					Req::addr_of("dns", x);
+			if (r.has("domains"))
+				for (auto &x : list(r.str("domains"), MAX_LIST))
+					if (!valid_domain(x))
+						throw Fail{"EINVAL", "bad domain '" + x + "'"};
+			if (r.has("routes"))
+				for (auto &x : list(r.str("routes"), MAX_ROUTES))
+					check_prefix(x);
 			notice_(req);
 		} else {
 			throw Fail{"EINVAL", "unknown op '" + op + "'"};

@@ -263,17 +263,14 @@ DWORD NetConfig::no_dad()
 
 void NetConfig::end()
 {
-	redirect_off();
-	std::vector<std::string> names;
+	for (int v6 = 0; v6 < 2; v6++)
+		redirect(false, v6 != 0, nullptr);
+	std::vector<std::string> keys;
 	for (auto &n : nrpt_)
-		names.push_back(n.first);
-	for (auto &n : names)
-		dns_clear(n);
-	if (!blocks_.empty()) {
-		blocks_.clear();
-		wfp_.off();
-		log_("uvpn-service: DNS outside the tunnel no longer blocked");
-	}
+		keys.push_back(n.first);
+	for (auto &k : keys)
+		dns_clear(k);
+	dns_block(false);
 	bypass_del_all(); // anything a failed step left
 	if (have_luid_)
 		flush(luid_); // our routes and addresses
@@ -356,8 +353,7 @@ DWORD NetConfig::addr_del(const SOCKADDR_INET &a, int prefix)
 	return err == ERROR_NOT_FOUND ? NO_ERROR : err;
 }
 
-DWORD NetConfig::route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_INET *gw,
-			   ULONG metric)
+DWORD NetConfig::route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_INET *gw)
 {
 	MIB_IPFORWARD_ROW2 row;
 	InitializeIpForwardEntry(&row);
@@ -369,62 +365,101 @@ DWORD NetConfig::route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_
 	else
 		row.NextHop.si_family = dst.si_family; // on-link
 	row.Protocol = MIB_IPPROTO_NETMGMT;
-	row.Metric = metric; // on top of the interface metric
-	// a server in it stays outside the tunnel (the route to a server's
-	// own network): else the tunnel would carry itself
+	row.Metric = 0; // on top of the interface metric
+	// a peer in it stays outside the tunnel (the route to a server's own
+	// network): else the tunnel would carry itself
 	for (auto &s : servers_)
 		if (covers(dst, prefix, s))
 			bypass_add(s);
 	DWORD err = CreateIpForwardEntry2(&row);
+	// the same route as one of the redirect's halves (a pushed 0.0.0.0/1
+	// via its gateway): one route on the system, which both now hold
+	if (err == ERROR_OBJECT_ALREADY_EXISTS && redirect_has(row))
+		err = NO_ERROR;
 	if (err == NO_ERROR)
 		routes_.push_back({row});
 	return err;
 }
 
-void NetConfig::server_seen(const SOCKADDR_INET &a)
+// net-set's records.  An add replaces the record of the same key; a
+// remove of one not there is done.
+
+DWORD NetConfig::addr(bool add, const SOCKADDR_INET &a, int prefix)
 {
-	bool known = false;
-	for (auto &s : servers_)
-		known |= same_addr(s, a);
-	if (!known && servers_.size() >= 64)
-		return;
-	if (!known)
-		servers_.push_back(a);
-	// again for one seen before: it is reconnecting, maybe from another
-	// network, and its host route may have to follow
-	keep_servers_out();
+	for (auto &x : addrs_)
+		if (same_addr(x.a, a)) {
+			if (add && x.prefix == prefix)
+				return NO_ERROR;
+			DWORD err = addr_del(x.a, x.prefix);
+			if (err != NO_ERROR)
+				return err;
+			break;
+		}
+	return add ? addr_add(a, prefix) : NO_ERROR;
 }
 
-// A host route outside the tunnel for each server a route of ours covers,
-// and for every server of a family we redirect: a profile's other servers
-// must not end up inside the one that carries the default route.
-void NetConfig::keep_servers_out()
+DWORD NetConfig::route(bool add, const SOCKADDR_INET &dst, int prefix, const SOCKADDR_INET *gw)
 {
-	for (auto &s : servers_) {
-		bool out = redirect_[s.si_family == AF_INET6];
-		for (auto &r : routes_)
-			out = out || covers(r.row.DestinationPrefix.Prefix,
-					    r.row.DestinationPrefix.PrefixLength, s);
-		if (out)
-			bypass_add(s);
+	if (has_route(dst, prefix)) {
+		DWORD err = route_del(dst, prefix);
+		if (err != NO_ERROR)
+			return err;
+	}
+	return add ? route_add(dst, prefix, gw) : NO_ERROR;
+}
+
+DWORD NetConfig::bypass(bool add, const SOCKADDR_INET &a)
+{
+	for (auto it = servers_.begin(); it != servers_.end(); ++it)
+		if (same_addr(*it, a)) {
+			if (add)
+				return NO_ERROR;
+			servers_.erase(it);
+			bypass_del(a);
+			return NO_ERROR;
+		}
+	if (!add)
+		return NO_ERROR;
+	servers_.push_back(a);
+	// covered already: out before anything else changes.  No way out (no
+	// network) is no failure: settle() tries again, and so does a change
+	// of network
+	if (covered(a))
+		bypass_add(a);
+	return NO_ERROR;
+}
+
+void NetConfig::settle()
+{
+	keep_servers_out();
+	for (size_t i = bypass_.size(); i-- > 0;) {
+		SOCKADDR_INET a = bypass_[i].DestinationPrefix.Prefix;
+		bool keep = false;
+		for (auto &s : servers_)
+			keep |= same_addr(s, a) && covered(s);
+		if (!keep)
+			bypass_del(a);
 	}
 }
 
-std::vector<std::string> NetConfig::routes_via(const std::string &vpn) const
+// Would a redirect or a route of ours take @a into the tunnel?
+bool NetConfig::covered(const SOCKADDR_INET &a) const
 {
-	std::vector<std::string> v;
-	SOCKADDR_INET gw = {};
-	if (InetPtonA(AF_INET, vpn.c_str(), &gw.Ipv4.sin_addr) == 1)
-		gw.si_family = AF_INET;
-	else if (InetPtonA(AF_INET6, vpn.c_str(), &gw.Ipv6.sin6_addr) == 1)
-		gw.si_family = AF_INET6;
-	else
-		return v;
+	if (redirect_[a.si_family == AF_INET6])
+		return true;
 	for (auto &r : routes_)
-		if (same_addr(r.row.NextHop, gw))
-			v.push_back(addr_str(r.row.DestinationPrefix.Prefix) + "/" +
-				    std::to_string(r.row.DestinationPrefix.PrefixLength));
-	return v;
+		if (covers(r.row.DestinationPrefix.Prefix, r.row.DestinationPrefix.PrefixLength, a))
+			return true;
+	return false;
+}
+
+// A host route outside the tunnel for each bypass address a redirect or a
+// route covers, following the way out when the network changes
+void NetConfig::keep_servers_out()
+{
+	for (auto &s : servers_)
+		if (covered(s))
+			bypass_add(s);
 }
 
 bool NetConfig::has_route(const SOCKADDR_INET &dst, int prefix) const
@@ -442,7 +477,8 @@ DWORD NetConfig::route_del(const SOCKADDR_INET &dst, int prefix)
 	for (auto it = routes_.begin(); it != routes_.end();) {
 		if (it->row.DestinationPrefix.PrefixLength == prefix &&
 		    same_addr(it->row.DestinationPrefix.Prefix, dst)) {
-			DWORD err = DeleteIpForwardEntry2(&it->row);
+			DWORD err = redirect_has(it->row) ? NO_ERROR // the redirect's too
+							  : DeleteIpForwardEntry2(&it->row);
 			ret = err == ERROR_NOT_FOUND ? NO_ERROR : err;
 			it = routes_.erase(it);
 		} else {
@@ -455,25 +491,20 @@ DWORD NetConfig::route_del(const SOCKADDR_INET &dst, int prefix)
 // ---------------------------------------------------------------------
 // Redirect gateway
 
-bool NetConfig::half_routes(int v6, const SOCKADDR_INET &gw, bool add)
+bool NetConfig::half_routes(int v6, const SOCKADDR_INET *gw, bool add)
 {
 	for (int i = 0; i < 2; i++) {
-		MIB_IPFORWARD_ROW2 row;
-		InitializeIpForwardEntry(&row);
-		row.InterfaceLuid = luid_;
-		parse_addr(HALF[v6][i], &row.DestinationPrefix.Prefix);
-		row.DestinationPrefix.PrefixLength = 1;
-		row.NextHop = gw;
-		row.Protocol = MIB_IPPROTO_NETMGMT;
-		row.Metric = 0;
+		MIB_IPFORWARD_ROW2 row = half_row(v6, i, gw);
 		if (!add) {
-			DeleteIpForwardEntry2(&row);
+			if (!routes_have(row)) // else also a pushed route, which stays
+				DeleteIpForwardEntry2(&row);
 			continue;
 		}
 		DWORD err = CreateIpForwardEntry2(&row);
 		if (err != NO_ERROR && err != ERROR_OBJECT_ALREADY_EXISTS) {
-			log_("uvpn-service: failed: route " + std::string(HALF[v6][i]) + "/1 via " +
-			     addr_str(gw) + ": " + util::win_error(err));
+			log_("uvpn-service: failed: route " + std::string(HALF[v6][i]) + "/1" +
+			     (gw ? " via " + addr_str(*gw) : std::string()) + ": " +
+			     util::win_error(err));
 			if (i)
 				half_routes(v6, gw, false);
 			SetLastError(err);
@@ -483,61 +514,84 @@ bool NetConfig::half_routes(int v6, const SOCKADDR_INET &gw, bool add)
 	return true;
 }
 
-DWORD NetConfig::redirect_on(const std::vector<SOCKADDR_INET> &remotes, const SOCKADDR_INET gw[2],
-			     const bool fam[2])
+// A half of a family's default route on our adapter, via @gw (null:
+// on-link)
+MIB_IPFORWARD_ROW2 NetConfig::half_row(int v6, int i, const SOCKADDR_INET *gw) const
 {
-	redirect_off(); // again: a reconnect, or another server
-	// the servers first, this one's and every other we have seen: the half
-	// routes would make the tunnel the best route to them
-	for (auto &r : remotes)
-		if (fam[r.si_family == AF_INET6])
-			bypass_add(r);
-	for (auto &s : servers_)
-		if (fam[s.si_family == AF_INET6])
-			bypass_add(s);
-	for (int v6 = 0; v6 < 2; v6++) {
-		if (!fam[v6])
-			continue;
-		if (!half_routes(v6, gw[v6], true)) {
-			DWORD err = GetLastError();
-			redirect_off();
-			return err ? err : ERROR_GEN_FAILURE;
-		}
-		redirect_[v6] = true;
-		redirect_gw_[v6] = gw[v6];
-		log_("uvpn-service: IPv" + std::string(v6 ? "6" : "4") +
-		     " traffic goes through the tunnel, via " + addr_str(gw[v6]));
-	}
-	for (auto &r : remotes)
-		redirect_remotes_.push_back(addr_str(r));
-	return NO_ERROR;
+	MIB_IPFORWARD_ROW2 row;
+	InitializeIpForwardEntry(&row);
+	row.InterfaceLuid = luid_;
+	parse_addr(HALF[v6][i], &row.DestinationPrefix.Prefix);
+	row.DestinationPrefix.PrefixLength = 1;
+	if (gw)
+		row.NextHop = *gw;
+	else
+		row.NextHop.si_family = v6 ? AF_INET6 : AF_INET; // on-link
+	row.Protocol = MIB_IPPROTO_NETMGMT;
+	row.Metric = 0;
+	return row;
 }
 
-bool NetConfig::redirect_for(const std::string &remote) const
+namespace {
+// The same route on our adapter: destination, prefix, next hop
+bool same_route(const MIB_IPFORWARD_ROW2 &a, const MIB_IPFORWARD_ROW2 &b)
 {
-	SOCKADDR_INET a;
-	if (!redirecting() || !parse_addr(remote, &a))
+	return a.DestinationPrefix.PrefixLength == b.DestinationPrefix.PrefixLength &&
+	       same_addr(a.DestinationPrefix.Prefix, b.DestinationPrefix.Prefix) &&
+	       same_addr(a.NextHop, b.NextHop);
+}
+} // namespace
+
+// Is @row one of the half routes of a redirect in force?
+bool NetConfig::redirect_has(const MIB_IPFORWARD_ROW2 &row) const
+{
+	int v6 = row.DestinationPrefix.Prefix.si_family == AF_INET6;
+	if (!redirect_[v6] || row.DestinationPrefix.PrefixLength != 1)
 		return false;
-	std::string s = addr_str(a);
-	for (auto &r : redirect_remotes_)
-		if (r == s)
+	const SOCKADDR_INET *gw = redirect_gw_[v6].si_family ? &redirect_gw_[v6] : nullptr;
+	for (int i = 0; i < 2; i++)
+		if (same_route(row, half_row(v6, i, gw)))
 			return true;
 	return false;
 }
 
-void NetConfig::redirect_off()
+// Is @row a route of net-set's?
+bool NetConfig::routes_have(const MIB_IPFORWARD_ROW2 &row) const
 {
-	redirect_remotes_.clear();
-	for (int v6 = 0; v6 < 2; v6++) {
-		if (!redirect_[v6])
-			continue;
-		half_routes(v6, redirect_gw_[v6], false);
+	for (auto &r : routes_)
+		if (same_route(r.row, row))
+			return true;
+	return false;
+}
+
+DWORD NetConfig::redirect(bool add, bool v6, const SOCKADDR_INET *gw)
+{
+	const char *fam = v6 ? "6" : "4";
+	if (redirect_[v6]) {
+		half_routes(v6, redirect_gw_[v6].si_family ? &redirect_gw_[v6] : nullptr, false);
 		redirect_[v6] = false;
-		log_("uvpn-service: IPv" + std::string(v6 ? "6" : "4") +
-		     " traffic no longer goes through the tunnel");
+		if (!add)
+			log_(std::string("uvpn-service: IPv") + fam +
+			     " traffic no longer goes through the tunnel");
 	}
-	bypass_del_all();
-	keep_servers_out(); // the ones our other routes still need
+	if (!add)
+		return NO_ERROR;
+	// the peers first: the half routes would make the tunnel the best
+	// route to them
+	for (auto &s : servers_)
+		if ((s.si_family == AF_INET6) == v6)
+			bypass_add(s);
+	if (!half_routes(v6, gw, true)) {
+		DWORD err = GetLastError();
+		return err ? err : ERROR_GEN_FAILURE;
+	}
+	redirect_[v6] = true;
+	redirect_gw_[v6] = {};
+	if (gw)
+		redirect_gw_[v6] = *gw;
+	log_(std::string("uvpn-service: IPv") + fam + " traffic goes through the tunnel" +
+	     (gw ? ", via " + addr_str(*gw) : std::string()));
+	return NO_ERROR;
 }
 
 // The best route to @remote that does not use our adapter: the longest
@@ -575,7 +629,7 @@ DWORD NetConfig::bypass_add(const SOCKADDR_INET &remote)
 			continue;
 		if (!wayout::stale(*it, have_best ? &best : nullptr))
 			return NO_ERROR; // as it should be (or nothing better)
-		log_("uvpn-service: the way to server " + addr_str(remote) + " has changed (via " +
+		log_("uvpn-service: the way to " + addr_str(remote) + " has changed (via " +
 		     addr_str(it->NextHop) + " before)");
 		DeleteIpForwardEntry2(&*it);
 		bypass_.erase(it);
@@ -583,8 +637,7 @@ DWORD NetConfig::bypass_add(const SOCKADDR_INET &remote)
 		break;
 	}
 	if (!have_best) {
-		log_("uvpn-service: no route to server " + addr_str(remote) +
-		     " outside the tunnel");
+		log_("uvpn-service: no route to " + addr_str(remote) + " outside the tunnel");
 		return ERROR_NETWORK_UNREACHABLE;
 	}
 	if (!wayout::needs_host_route(best, remote))
@@ -601,16 +654,27 @@ DWORD NetConfig::bypass_add(const SOCKADDR_INET &remote)
 	if (err == ERROR_OBJECT_ALREADY_EXISTS)
 		return NO_ERROR; // not ours: leave it alone
 	if (err != NO_ERROR) {
-		log_("uvpn-service: failed: route to server " + addr_str(remote) + ": " +
+		log_("uvpn-service: failed: route to " + addr_str(remote) + ": " +
 		     util::win_error(err));
 		return err;
 	}
 	bypass_.push_back(row);
 	bypass_save();
 	std::string hop = addr_str(row.NextHop);
-	log_("uvpn-service: server " + addr_str(remote) + " stays outside the tunnel" +
+	log_("uvpn-service: " + addr_str(remote) + " stays outside the tunnel" +
 	     (hop.empty() || hop == "0.0.0.0" || hop == "::" ? "" : ", via " + hop));
 	return NO_ERROR;
+}
+
+void NetConfig::bypass_del(const SOCKADDR_INET &remote)
+{
+	for (auto it = bypass_.begin(); it != bypass_.end(); ++it)
+		if (same_addr(it->DestinationPrefix.Prefix, remote)) {
+			DeleteIpForwardEntry2(&*it);
+			bypass_.erase(it);
+			bypass_save();
+			return;
+		}
 }
 
 void NetConfig::bypass_del_all()
@@ -650,12 +714,24 @@ void NetConfig::bypass_save()
 }
 
 // ---------------------------------------------------------------------
-// DNS: one NRPT rule per name (server)
+// DNS: one NRPT rule per record, keyed by its domains
 
-DWORD NetConfig::dns_set(const std::string &name, const std::vector<std::string> &servers,
+DWORD NetConfig::dns(bool add, const std::vector<std::string> &servers,
+		     const std::vector<std::string> &domains)
+{
+	std::string key;
+	for (auto &d : domains)
+		key += d + " ";
+	if (add)
+		return dns_set(key, servers, domains);
+	dns_clear(key);
+	return NO_ERROR;
+}
+
+DWORD NetConfig::dns_set(const std::string &key, const std::vector<std::string> &servers,
 			 const std::vector<std::string> &domains)
 {
-	dns_clear(name); // replaced
+	dns_clear(key); // replaced
 	std::wstring names; // REG_MULTI_SZ
 	if (domains.empty()) {
 		names = std::wstring(L".") + L'\0';
@@ -676,14 +752,14 @@ DWORD NetConfig::dns_set(const std::string &name, const std::vector<std::string>
 	}
 
 	bool gpo = nrpt_gpo();
-	std::wstring key = std::wstring(gpo ? NRPT_GPO : NRPT_LOCAL) + L"\\" + NRPT_PREFIX +
+	std::wstring rule = std::wstring(gpo ? NRPT_GPO : NRPT_LOCAL) + L"\\" + NRPT_PREFIX +
 			   std::to_wstring(GetCurrentProcessId()) + L"-" +
 			   std::to_wstring(++nrpt_seq_);
 	HKEY k;
-	LSTATUS st = RegCreateKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, nullptr, 0,
+	LSTATUS st = RegCreateKeyExW(HKEY_LOCAL_MACHINE, rule.c_str(), 0, nullptr, 0,
 				     KEY_SET_VALUE, nullptr, &k, nullptr);
 	if (st != ERROR_SUCCESS) {
-		log_("uvpn-service: failed: DNS rule for " + name + ": " + util::win_error(st));
+		log_("uvpn-service: failed: DNS rule: " + util::win_error(st));
 		return st;
 	}
 	DWORD version = 2, options = 8; // 8: generic DNS servers
@@ -696,8 +772,7 @@ DWORD NetConfig::dns_set(const std::string &name, const std::vector<std::string>
 		       (DWORD)((dns.size() + 1) * sizeof(wchar_t)));
 	RegSetValueExW(k, L"IPSECCARestriction", 0, REG_SZ, (const BYTE *)L"", sizeof(wchar_t));
 	RegCloseKey(k);
-	nrpt_[name] = key;
-	dns_[name] = Dns{servers, domains};
+	nrpt_[key] = rule;
 	nrpt_apply(gpo);
 	std::string doms;
 	for (auto &d : domains)
@@ -708,16 +783,15 @@ DWORD NetConfig::dns_set(const std::string &name, const std::vector<std::string>
 	return NO_ERROR;
 }
 
-bool NetConfig::dns_clear(const std::string &name)
+bool NetConfig::dns_clear(const std::string &key)
 {
-	auto it = nrpt_.find(name);
+	auto it = nrpt_.find(key);
 	if (it == nrpt_.end())
 		return false;
 	RegDeleteTreeW(HKEY_LOCAL_MACHINE, it->second.c_str());
 	RegDeleteKeyW(HKEY_LOCAL_MACHINE, it->second.c_str());
 	nrpt_apply(it->second.rfind(NRPT_GPO, 0) == 0);
 	nrpt_.erase(it);
-	dns_.erase(name);
 	return true;
 }
 
@@ -725,27 +799,20 @@ bool NetConfig::dns_clear(const std::string &name)
 // ---------------------------------------------------------------------
 // The DNS block
 
-DWORD NetConfig::dns_block(const std::string &name)
+DWORD NetConfig::dns_block(bool add)
 {
-	if (!wfp_.is_on()) {
-		if (DWORD err = wfp_.on(luid_)) {
-			log_("uvpn-service: failed: blocking DNS outside the tunnel: " +
-			     util::win_error(err));
-			return err;
-		}
-		log_("uvpn-service: DNS outside the tunnel blocked (for " + name + ")");
-	}
-	blocks_.insert(name);
-	return NO_ERROR;
-}
-
-bool NetConfig::dns_unblock(const std::string &name)
-{
-	if (!blocks_.erase(name))
-		return false;
-	if (blocks_.empty()) {
+	if (add == wfp_.is_on())
+		return NO_ERROR;
+	if (!add) {
 		wfp_.off();
 		log_("uvpn-service: DNS outside the tunnel no longer blocked");
+		return NO_ERROR;
 	}
-	return true;
+	if (DWORD err = wfp_.on(luid_)) {
+		log_("uvpn-service: failed: blocking DNS outside the tunnel: " +
+		     util::win_error(err));
+		return err;
+	}
+	log_("uvpn-service: DNS outside the tunnel blocked");
+	return NO_ERROR;
 }
