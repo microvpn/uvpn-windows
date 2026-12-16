@@ -447,7 +447,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	if (accent) {
 		dc->FillRoundedRectangle(rr, p.brush(col::ACCENT, on ? 1 : 0.88f));
 		p.text(label, f.heading.Get(), D2D1::RectF(br.left, br.top + 11, br.right, br.bottom),
-		       0x0b1a13, 1, DWRITE_TEXT_ALIGNMENT_CENTER);
+		       canvas::text_on(col::ACCENT), 1, DWRITE_TEXT_ALIGNMENT_CENTER);
 	} else {
 		dc->FillRoundedRectangle(rr, p.brush(0xffffff, on ? 0.11f : 0.06f));
 		dc->DrawRoundedRectangle(rr, p.brush(0xffffff, 0.16f), 1);
