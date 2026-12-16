@@ -64,6 +64,8 @@ private:
 	// The state of one peer of the profile, in the profile's order
 	struct Peer {
 		std::string name, kind, state, remote, proto, addr, vpn4, vpn6;
+		// what uvpn applies for it (notice-peer): for the status
+		std::string redirect, dns, domains, routes;
 		std::string rx = "0", tx = "0";
 		uint64_t retry_at = 0;
 		uint64_t up_at = 0; // GetTickCount64() when it came up
@@ -81,6 +83,7 @@ private:
 	void peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const;
 	void peer_locked(const proto::Msg &m);
 	void update_state_locked();
+	bool any_up_locked() const;
 	void send_locked(const std::string &msg);
 	void end_locked();
 	// NetWatch: the servers' host routes follow the network
@@ -100,17 +103,10 @@ private:
 	// close: it is cleared here when that thread is done with it.
 	Uvpn uvpn_;
 	uint64_t out_done_ = 0; // the epoch whose output the reader has taken in full
-	std::set<std::string> connected_; // servers uvpn reports up
 	ULONGLONG started_ = 0;           // when uvpn was let run
 	bool first_line_ = false;         // and it has said something since
 	std::vector<Peer> peers_;         // every peer of the profile
 	bool peers_full_ = false;
-	// the servers up, by name (as in dns-set): the peer each is a remote
-	// of, and its address (notice-connected)
-	struct Server {
-		std::string peer, remote;
-	};
-	std::map<std::string, Server> servers_;
 	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
 	// the last authentication uvpn asked for: a URL to open or a challenge
 	std::string auth_name_, auth_peer_, auth_url_, auth_challenge_;

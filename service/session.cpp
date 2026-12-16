@@ -106,44 +106,24 @@ Msg Session::status(const Caller &c)
 	return m;
 }
 
-// An up peer's uptime, and what its server does for the system: the
-// redirect (the one whose remote is the server's), and its DNS (no
-// domains: for all names)
+// An up peer's uptime, and what uvpn applies for it: the redirect, its
+// DNS (no domains: for all names) and its routes
 void Session::peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const
 {
 	if (p.state != "up")
 		return;
 	if (p.up_at)
 		v += " uptime=" + std::to_string((now - p.up_at) / 1000);
-	auto join = [](const std::vector<std::string> &xs) {
-		std::string s;
-		for (auto &x : xs)
-			s += (s.empty() ? "" : ",") + x;
-		return s;
-	};
-	bool redirect = false;
-	const NetConfig::Dns *d = nullptr;
-	for (auto &s : servers_) {
-		if (s.second.peer != p.name)
-			continue;
-		redirect |= net_.redirect_for(s.second.remote);
-		if (!d)
-			d = net_.dns_of(s.first);
-	}
-	if (redirect)
+	// as uvpn reported them: the helper's records are not per peer
+	if (p.redirect == "1")
 		v += " redirect=1";
-	if (d) {
-		v += " dns=" + join(d->servers);
-		if (!d->domains.empty())
-			v += " domains=" + join(d->domains);
+	if (!p.dns.empty()) {
+		v += " dns=" + p.dns;
+		if (!p.domains.empty())
+			v += " domains=" + p.domains;
 	}
-	std::vector<std::string> routes;
-	for (const std::string *a : {&p.vpn4, &p.vpn6})
-		if (!a->empty())
-			for (auto &r : net_.routes_via(*a))
-				routes.push_back(r);
-	if (!routes.empty())
-		v += " routes=" + join(routes);
+	if (!p.routes.empty())
+		v += " routes=" + p.routes;
 }
 
 Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)
@@ -212,7 +192,6 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	HANDLE out = u.out; // the reader's to close
 	u.out = nullptr;
 	uvpn_ = u;
-	connected_.clear();
 	peers_.clear();
 	peers_full_ = false;
 	file_.close();
@@ -241,7 +220,7 @@ Msg Session::disconnect(const Caller &c)
 			return proto::ok();
 		if (!may_locked(c))
 			return proto::error(NOT_OWNER);
-		if (state_ == State::connecting && connected_.empty()) {
+		if (state_ == State::connecting && !any_up_locked()) {
 			// a cancel: no server is up to say goodbye to, and uvpn
 			// may not even be listening yet.  The watcher sees it end
 			// and undoes the network, as for any exit.
@@ -365,23 +344,12 @@ void Session::auth_clear_locked()
 void Session::notice_locked(const Msg &m)
 {
 	std::string op = m.get("op"), name = m.get("name");
-	if (op == "notice-connected") {
-		if (name == auth_name_)
+	if (op == "notice-peer") {
+		// the peer that waits for the user got through, or gave up
+		std::string peer = m.get("peer"), state = m.get("state");
+		if (state != "connecting" && state != "waiting" &&
+		    peer == (auth_peer_.empty() ? auth_name_ : auth_peer_))
 			auth_clear_locked();
-		connected_.insert(name);
-		// without a peer, the peer of the same name
-		if (servers_.size() < MAX_PEERS || servers_.count(name))
-			servers_[name] = {m.get("peer").empty() ? name : m.get("peer"), m.get("remote")};
-		update_state_locked();
-		append_locked("uvpn-service: connected to " + name);
-	} else if (op == "notice-disconnected") {
-		if (name == auth_name_)
-			auth_clear_locked();
-		connected_.erase(name);
-		servers_.erase(name);
-		update_state_locked();
-		append_locked("uvpn-service: disconnected from " + name);
-	} else if (op == "notice-peer") {
 		peer_locked(m);
 	} else if (op == "notice-stats") {
 		Peer *p = find_peer_locked(m.get("peer"));
@@ -450,6 +418,11 @@ void Session::peer_locked(const Msg &m)
 	p->addr = m.get("addr");
 	p->vpn4 = m.get("vpn4");
 	p->vpn6 = m.get("vpn6");
+	// either family's: the status keeps one flag
+	p->redirect = m.get("redirect4") == "1" || m.get("redirect6") == "1" ? "1" : "";
+	p->dns = m.get("dns");
+	p->domains = m.get("domains");
+	p->routes = m.get("routes");
 	// uvpn always plans the next attempt: retry=0 means it is due now, or
 	// its name lookup runs
 	bool has_retry = state == "down" && !m.get("retry").empty();
@@ -471,20 +444,21 @@ void Session::peer_locked(const Msg &m)
 	update_state_locked();
 }
 
-// connecting <-> connected.  Once uvpn reports its peers, the profile is
-// connected while any of them is up; until then, while any server is.
+// Is a peer up?  The profile counts as connected while one is
+bool Session::any_up_locked() const
+{
+	for (auto &p : peers_)
+		if (p.state == "up")
+			return true;
+	return false;
+}
+
+// connecting <-> connected, from the peers uvpn reports
 void Session::update_state_locked()
 {
 	if (state_ != State::connecting && state_ != State::connected)
 		return;
-	bool up;
-	if (peers_.empty()) {
-		up = !connected_.empty();
-	} else {
-		up = false;
-		for (auto &p : peers_)
-			up |= p.state == "up";
-	}
+	bool up = any_up_locked();
 	if (up && state_ != State::connected)
 		connected_at_ = GetTickCount64();
 	state_ = up ? State::connected : State::connecting;
@@ -529,8 +503,6 @@ void Session::end_locked()
 		CancelIoEx(uvpn_.chan, nullptr); // the channel thread closes it
 	uvpn_ = Uvpn{};
 	net_.end();
-	connected_.clear();
-	servers_.clear();
 	peers_.clear();
 	auth_clear_locked();
 	state_ = State::disconnected;
@@ -569,6 +541,8 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 	HANDLE proc = nullptr;
 	{
 		std::lock_guard<std::mutex> l(mu_);
+		if (epoch_ == epoch)
+			helper.clear(); // what net-set put in force
 		if (uvpn_.chan == chan)
 			uvpn_.chan = nullptr; // no more sends; the handle is ours to close
 		if (epoch_ == epoch)

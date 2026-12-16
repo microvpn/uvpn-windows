@@ -1,8 +1,8 @@
 [submodule "subprojects/libdco"]
 	path = subprojects/libdco
-	url = https://github.com/lstipakov/libdco.git
-	branch = pin/3bd56ee
+	url = https://github.com/microvpn/libdco.git
+	branch = main
 [submodule "subprojects/uvpn"]
 	path = subprojects/uvpn
-	url = https://github.com/lstipakov/uvpn.git
-	branch = pin/6e2f2bf
+	url = https://github.com/microvpn/uvpn.git
+	branch = main

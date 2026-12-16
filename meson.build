@@ -35,7 +35,7 @@ meson.override_dependency('libdco', declare_dependency(
                         [cc.find_library('crypt32'), cc.find_library('advapi32'),
                          cc.find_library('user32')]))
 
-subproject('uvpn')
+uvpn_proj = subproject('uvpn')
 
 cpp = meson.get_compiler('cpp')
 win_args = ['-DUNICODE', '-D_UNICODE', '-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AND_MEAN',
@@ -66,6 +66,10 @@ flavour_gen = custom_target('flavour',
 test('flavour', python,
   args : ['-I', files('flavour/flavour.py'), 'vectors', files('test/vectors/flavour.json')])
 
+# uvpn's network settings as one set (its src/netset.c): the helper parses,
+# checks and applies uvpn's net-set with the same code uvpn builds it with
+netset_dep = uvpn_proj.get_variable('netset_dep')
+
 executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
@@ -78,7 +82,7 @@ executable('uvpn-service',
                          cpp.find_library('cfgmgr32'), cpp.find_library('advapi32'),
                          cpp.find_library('ole32'), cpp.find_library('shell32'),
                          cpp.find_library('iphlpapi'), cpp.find_library('ws2_32'),
-                         cpp.find_library('fwpuclnt')],
+                         cpp.find_library('fwpuclnt'), netset_dep],
   install             : true)
 
 # The service's unit tests: Helper (with a stand-in for NetConfig), profiles,
@@ -90,7 +94,7 @@ test('service', executable('uvpn-service-test',
   cpp_args            : win_args,
   dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
                          cpp.find_library('shell32'), cpp.find_library('ws2_32'),
-                         cpp.find_library('iphlpapi')]))
+                         cpp.find_library('iphlpapi'), netset_dep]))
 
 # The GUI's model (the status parsed, rates, peaks, the graph) and what it
 # says of it, with the cases of uvpn's status contract (its docs/STATUS.md)
