@@ -1,10 +1,13 @@
 #!/bin/bash
 # SPDX-License-Identifier: MPL-2.0
-# Start the end-to-end test servers: three t4g.nano instances in eu-west-1
+# Start the end-to-end test servers: five t4g.nano instances in eu-west-1
 # from the newest image image.sh built, each with keys made here for this
 # run only, reachable from this machine's address alone: serverA and serverB
-# with split DNS (serverX.vpn), serverC full tunnel.  Writes to OUT the
-# client profile three-servers.conf, one <pull> per server.
+# with split DNS (serverX.vpn), serverC full tunnel, serverD a full tunnel
+# by two /1 routes, serverE split DNS and a route to its own /24 (both
+# routes cover the server itself; server.sh).  Writes to OUT the client
+# profiles three-servers.conf, one <pull> for each of A, B and C, and
+# halves.conf and subnet.conf, D and E alone.
 # Everything it makes is tagged Project=uvpn-e2e and e2e-run=$E2E_RUN;
 # down.sh removes it.
 #
@@ -28,7 +31,7 @@ cd "$OUT"
 
 # keys: one CA per server, as independent servers would have
 ec() { openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$1" 2>/dev/null; }
-for X in A B C; do
+for X in A B C D E; do
 	mkdir -p $X
 	ec $X/ca.key
 	MSYS_NO_PATHCONV=1 openssl req -x509 -new -key $X/ca.key -days 2 -subj "/CN=uvpn-e2e-ca-$X" -out $X/ca.crt
@@ -61,14 +64,20 @@ AMI=$(aws ec2 describe-images --owners self --filters Name=tag:e2e-image,Values=
 echo "image $AMI"
 
 declare -A ID
-for X in A B C; do
-	case $X in A) N=88 FULL=0 ;; B) N=89 FULL=0 ;; C) N=90 FULL=1 ;; esac
+for X in A B C D E; do
+	case $X in
+	A) N=88 MODE=split ;;
+	B) N=89 MODE=split ;;
+	C) N=90 MODE=full ;;
+	D) N=91 MODE=halves ;;
+	E) N=92 MODE=subnet ;;
+	esac
 	files=$(tar czf - -C $X ca.crt server.crt server.key tc.key | base64 -w 76)
 	t=$(<"$HERE/server.sh")
 	t=${t//$'\r'/}
 	t=${t//@X@/$X}
 	t=${t//@N@/$N}
-	t=${t//@FULL@/$FULL}
+	t=${t//@MODE@/$MODE}
 	t=${t//@FILES@/$files}
 	printf '%s\n' "$t" > $X/user-data.sh
 	ID[$X]=$(aws ec2 run-instances --image-id "$AMI" --instance-type t4g.nano --count 1 \
@@ -82,9 +91,9 @@ for X in A B C; do
 	echo "server$X: ${ID[$X]}"
 done
 
-aws ec2 wait instance-running --instance-ids ${ID[A]} ${ID[B]} ${ID[C]}
+aws ec2 wait instance-running --instance-ids ${ID[A]} ${ID[B]} ${ID[C]} ${ID[D]} ${ID[E]}
 declare -A IP
-for X in A B C; do
+for X in A B C D E; do
 	IP[$X]=$(aws ec2 describe-instances --instance-ids ${ID[$X]} \
 		--query 'Reservations[0].Instances[0].PublicIpAddress' --output text)
 	echo "server$X: ${IP[$X]}"
@@ -116,12 +125,21 @@ for X in A B C; do
 	peer $X
 	echo '</pull>'
 done > three-servers.conf
+for p in D:halves E:subnet; do
+	{
+		echo '<pull>'
+		peer ${p%%:*}
+		echo '</pull>'
+	} > ${p#*:}.conf
+done
 
 if [ -n "${GITHUB_ENV:-}" ]; then
 	{
 		echo "E2E_SERVER_A=${IP[A]}"
 		echo "E2E_SERVER_B=${IP[B]}"
 		echo "E2E_SERVER_C=${IP[C]}"
+		echo "E2E_SERVER_D=${IP[D]}"
+		echo "E2E_SERVER_E=${IP[E]}"
 		echo "E2E_RUNNER_IP=$MYIP"
 	} >> "$GITHUB_ENV"
 fi
