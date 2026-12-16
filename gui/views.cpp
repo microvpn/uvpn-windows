@@ -73,6 +73,24 @@ void Painter::text(const std::string &s, IDWriteTextFormat *f, D2D1_RECT_F r, UI
 	f->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
 
+void Painter::line(const std::string &s, IDWriteTextFormat *f, D2D1_RECT_F r, UINT32 colour,
+		   float alpha)
+{
+	if (alpha < 0.01f)
+		return;
+	std::wstring w = widen(s);
+	ComPtr<IDWriteTextLayout> tl;
+	if (FAILED(c_.dwrite()->CreateTextLayout(w.c_str(), (UINT32)w.size(), f, r.right - r.left,
+						 r.bottom - r.top, &tl)))
+		return;
+	tl->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+	ComPtr<IDWriteInlineObject> dots;
+	DWRITE_TRIMMING trim = {DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+	if (SUCCEEDED(c_.dwrite()->CreateEllipsisTrimmingSign(tl.Get(), &dots)))
+		tl->SetTrimming(&trim, dots.Get());
+	dc_->DrawTextLayout({r.left, r.top}, tl.Get(), brush(colour, alpha), D2D1_DRAW_TEXT_OPTIONS_CLIP);
+}
+
 float Painter::text_height(const std::string &s, IDWriteTextFormat *f, float width, int *lines)
 {
 	std::wstring w = widen(s);
@@ -594,7 +612,7 @@ void PeerList::draw(Painter &p, D2D1_RECT_F area, const model::Model &m, const F
 			p.dc()->FillRectangle(D2D1::RectF(x, y + 8, x + 2.5f, y + ROW - 8), p.brush(dot));
 
 		float ty = y + 8.5f;
-		p.text(format::name(peer, m.active), f.body.Get(), D2D1::RectF(x + 28, ty, x + 146, y + ROW),
+		p.line(format::name(peer, m.active), f.body.Get(), D2D1::RectF(x + 28, ty, x + 146, y + ROW),
 		       up ? col::TEXT : col::TEXT_DIM);
 		p.text(format::tag(peer), f.label.Get(), D2D1::RectF(x + 150, y + 11, x + 260, y + ROW),
 		       peer.redirect ? col::ACCENT : col::TEXT_DIM, peer.redirect ? 1 : 0.6f);
