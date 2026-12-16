@@ -38,6 +38,9 @@ public:
 
 	void text(const std::string &s, IDWriteTextFormat *f, D2D1_RECT_F r, UINT32 colour,
 		  float alpha = 1.0f, DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
+	// @s on one line in @r, ending in "…" where it does not fit
+	void line(const std::string &s, IDWriteTextFormat *f, D2D1_RECT_F r, UINT32 colour,
+		  float alpha = 1.0f);
 	// The size @s takes, wrapped at @width: its height and lines
 	float text_height(const std::string &s, IDWriteTextFormat *f, float width, int *lines = nullptr);
 
