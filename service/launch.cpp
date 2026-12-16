@@ -18,12 +18,12 @@
 #include "setup.h"
 #include "util.h"
 
-namespace {
-
 std::wstring handle_arg(HANDLE h)
 {
 	return std::to_wstring((unsigned long long)(uintptr_t)h);
 }
+
+namespace {
 
 DWORD reg_dword(const wchar_t *name)
 {
@@ -138,6 +138,8 @@ std::vector<wchar_t> environment_with(const std::wstring &add)
 // The channel: a message-mode pipe under a fresh name, one instance, open
 // to SYSTEM only.  We connect its client end ourselves, for uvpn to
 // inherit, so nobody else can.
+} // namespace
+
 bool make_channel(HANDLE *server, HANDLE *client, std::string *err)
 {
 	GUID g;
@@ -172,6 +174,8 @@ bool make_channel(HANDLE *server, HANDLE *client, std::string *err)
 	return true;
 }
 
+namespace {
+
 // What starting uvpn takes, besides its output pipe
 struct Start {
 	std::wstring cmd;
@@ -202,7 +206,7 @@ struct Start {
 // uvpn without privileges: it inherits the channel, the profile and the
 // adapter's device, open, and runs with a restricted token on a desktop
 // of its own
-std::string prepare(const std::string &name, Start *st)
+std::string prepare(const std::wstring &path, Start *st)
 {
 	std::string err;
 	HANDLE client;
@@ -211,7 +215,7 @@ std::string prepare(const std::string &name, Start *st)
 	st->inherit.push_back(client);
 
 	SECURITY_ATTRIBUTES inh{sizeof(inh), nullptr, TRUE};
-	HANDLE cfg = CreateFileW(profile_path(name).c_str(), GENERIC_READ, FILE_SHARE_READ,
+	HANDLE cfg = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
 				 &inh, OPEN_EXISTING, 0, nullptr);
 	if (cfg == INVALID_HANDLE_VALUE) {
 		DWORD e = GetLastError();
@@ -300,11 +304,11 @@ void Uvpn::close()
 		}
 }
 
-std::string launch(const std::string &name, Uvpn *u)
+std::string launch(const std::wstring &path, Uvpn *u)
 {
 	Start st;
 	ULONGLONG t0 = GetTickCount64();
-	std::string err = prepare(name, &st);
+	std::string err = prepare(path, &st);
 	u->prepare_ms = GetTickCount64() - t0;
 	if (!err.empty())
 		return err;

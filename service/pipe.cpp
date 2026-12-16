@@ -16,6 +16,7 @@
 #include "profiles.h"
 #include "proto.h"
 #include "sd.h"
+#include "provider.h"
 #include "session.h"
 #include "util.h"
 
@@ -67,20 +68,29 @@ Msg remove_profile(const std::string &name, Session &session)
 	return proto::ok();
 }
 
-Msg handle(const Msg &req, const Caller &c, Session &session)
+Msg handle(const Msg &req, const Caller &c, Session &session, Providers &providers)
 {
 	std::string cmd = req.get("cmd");
 	if (cmd == "hello")
 		return proto::ok().set("version", std::to_string(proto::VERSION));
-	if (cmd == "status")
-		return session.status(c);
+	if (cmd == "status") {
+		Msg m = session.status(c);
+		providers.status(c, m); // managed mode's, for a provider's user
+		return m;
+	}
 	if (cmd == "log")
 		return session.log(strtoull(req.get("since").c_str(), nullptr, 10),
 				   strtoul(req.get("wait").c_str(), nullptr, 10), c);
+	// managed mode (uvpn's docs/GUI-CONTRACT.md): connect with no name is
+	// the provider's tunnel
+	if (cmd == "connect" && req.get("name").empty() && providers.has(c))
+		return providers.press("connect", c);
 	if (cmd == "connect")
 		return session.connect(req.get("name"), c);
 	if (cmd == "disconnect")
-		return session.disconnect(c);
+		return providers.disconnect(c); // the session's, and managed mode's
+	if (cmd == "sign-in" || cmd == "cancel" || cmd == "sign-out" || cmd == "remove-device")
+		return providers.press(cmd, c);
 	if (cmd == "cr-response")
 		return session.cr_response(req.get("text"), c);
 	if ((cmd == "add" || cmd == "remove") && !c.manager)
@@ -112,7 +122,7 @@ BOOL pipe_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n)
 	return ok;
 }
 
-void serve_client(HANDLE pipe, Session &session)
+void serve_client(HANDLE pipe, Session &session, Providers &providers)
 {
 	std::string req;
 	char buf[16384];
@@ -126,7 +136,7 @@ void serve_client(HANDLE pipe, Session &session)
 		if (ok) {
 			// a client can be impersonated once we have read from it
 			Caller c = identify(pipe);
-			std::string reply = handle(Msg::decode(req), c, session).encode();
+			std::string reply = handle(Msg::decode(req), c, session, providers).encode();
 			if (reply.size() > proto::MAX_MSG)
 				reply = proto::error("reply too large").encode();
 			DWORD w;
@@ -143,7 +153,7 @@ void serve_client(HANDLE pipe, Session &session)
 
 } // namespace
 
-bool serve(HANDLE quit, Session &session)
+bool serve(HANDLE quit, Session &session, Providers &providers)
 {
 	Sd sd(SDDL_PIPE);
 	bool first = true;
@@ -192,7 +202,7 @@ bool serve(HANDLE quit, Session &session)
 			CloseHandle(pipe);
 			continue;
 		}
-		std::thread(serve_client, pipe, std::ref(session)).detach();
+		std::thread(serve_client, pipe, std::ref(session), std::ref(providers)).detach();
 	}
 	CloseHandle(ov.hEvent);
 	return true;
