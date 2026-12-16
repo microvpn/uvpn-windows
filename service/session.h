@@ -44,9 +44,32 @@ public:
 	// Someone else's session's lines are left out: the reply then has no
 	// body, and next skips them.
 	proto::Msg log(uint64_t since, DWORD wait_ms, const Caller &c);
+	// A line of the provider's (provider.cpp), for its user @sid: in the
+	// log as "provider: ...", and carried over into the next tunnel's
+	void provider_line(const std::string &line, const std::string &sid);
 	proto::Msg connect(const std::string &name, const Caller &c);
-	// Ask uvpn to stop; it is killed if it does not stop in time
-	proto::Msg disconnect(const Caller &c);
+	// A provider's managed tunnel (provider.cpp): the profile @text, run
+	// for the user @sid.  Checked as an imported profile is
+	proto::Msg connect_managed(const std::string &text, const std::string &sid);
+	// A tunnel, as providers see it
+	struct Tunnel {
+		std::string state; // disconnected, connecting, connected, disconnecting
+		bool managed = false;
+		std::string owner; // the SID that connected it
+		uint64_t epoch = 0; // which start: a new one is a new tunnel
+		// the last tunnel that ended by itself (uvpn exited, not asked
+		// to): its epoch and why
+		uint64_t died = 0;
+		std::string died_why;
+	};
+	// The tunnel now
+	Tunnel tunnel();
+	// Ask uvpn to stop; it is killed if it does not stop in time.
+	// @stopped, if given, gets the tunnel it stopped (state "" for none),
+	// decided under the session's lock
+	proto::Msg disconnect(const Caller &c, Tunnel *stopped = nullptr);
+	// The same, but only if the tunnel is @sid's managed one.  True if it was
+	bool disconnect_managed(const std::string &sid);
 	// The user's answer to the challenge uvpn passed on
 	proto::Msg cr_response(const std::string &text, const Caller &c);
 
@@ -72,10 +95,15 @@ private:
 		uint64_t stats_at = 0; // GetTickCount64() when rx and tx came, 0: never
 	};
 
+	// disconnect(), and disconnect_managed() with @managed_sid
+	proto::Msg stop(const Caller &c, const std::string *managed_sid, Tunnel *stopped);
+	// Start uvpn on the profile at @path, named @label, for @sid
+	proto::Msg start_locked(const std::string &label, const std::wstring &path,
+				const std::string &sid);
 	// May @c see and steer the session (the current one, or the last)?
 	bool may_locked(const Caller &c) const;
-	uint64_t first_seq() const { return log_.empty() ? next_seq_ : log_.front().first; }
-	void append_locked(const std::string &line);
+	uint64_t first_seq() const { return log_.empty() ? next_seq_ : log_.front().seq; }
+	void append_locked(const std::string &line, const std::string &sid = {});
 	bool auth_pending_locked();
 	void auth_clear_locked();
 	void notice_locked(const proto::Msg &m);
@@ -99,6 +127,7 @@ private:
 	State state_ = State::disconnected;
 	std::string active_; // the profile
 	std::string owner_;  // the SID of the user who connected the last session
+	bool managed_ = false; // a provider's tunnel
 	// uvpn, while a session lasts.  uvpn_.chan is the channel thread's to
 	// close: it is cleared here when that thread is done with it.
 	Uvpn uvpn_;
@@ -112,7 +141,14 @@ private:
 	std::string auth_name_, auth_peer_, auth_url_, auth_challenge_;
 	bool auth_echo_ = false;
 	uint64_t auth_seq_ = 0, auth_until_ = 0;
-	std::deque<std::pair<uint64_t, std::string>> log_;
+	// A line, and whose: none for the tunnel's (the tunnel's owner sees
+	// them), a SID for its provider's (only that user sees them)
+	struct Line {
+		uint64_t seq;
+		std::string text, sid;
+	};
+	std::deque<Line> log_;
+	uint64_t ended_seq_ = 0; // the first line after the last tunnel ended
 	// starts from the clock, so a restarted service never repeats an
 	// epoch a client saw: the log view starts over on a new one
 	static uint64_t first_epoch()
@@ -121,6 +157,10 @@ private:
 		GetSystemTimeAsFileTime(&ft);
 		return (uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime;
 	}
+	uint64_t died_ = 0; // Tunnel::died
+	std::string died_why_;
+	// uvpn's last line that says something failed, for why it ended
+	std::string last_problem_;
 	uint64_t next_seq_ = 1, epoch_ = first_epoch();
 	std::ofstream file_;
 	uint64_t file_bytes_ = 0; // written to file_ since it was last started

@@ -19,6 +19,12 @@ using proto::Msg;
 
 namespace {
 
+// a provider's profile, in the service's own folder, never among the profiles
+std::wstring managed_conf()
+{
+	return data_dir() + L"\\managed.conf";
+}
+
 constexpr size_t LOG_LINES = 5000;
 constexpr uint64_t LOG_FILE_MAX = 8 << 20; // a session's log: two files at most this size
 constexpr size_t MAX_LINE = 4096;            // of uvpn's output; the rest is cut
@@ -57,6 +63,8 @@ void Session::init()
 {
 	std::lock_guard<std::mutex> l(mu_);
 	net_.wipe_stale(setup::adapter_guid());
+	// a provider's profile, its keys, left by a crash
+	DeleteFileW(managed_conf().c_str());
 	if (!watch_.start())
 		append_locked("uvpn-service: cannot watch the network: " +
 			      util::win_error(GetLastError()) +
@@ -131,20 +139,22 @@ Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)
 	std::unique_lock<std::mutex> l(mu_);
 	uint64_t epoch = epoch_;
 	cv_.wait_for(l, std::chrono::milliseconds(std::min<DWORD>(wait_ms, LOG_WAIT_MAX_MS)), [&] {
-		return epoch_ != epoch || stopping_ || (!log_.empty() && log_.back().first >= since);
+		return epoch_ != epoch || stopping_ || (!log_.empty() && log_.back().seq >= since);
 	});
 	Msg m = proto::ok();
 	uint64_t next = since;
-	if (!may_locked(c))
-		since = next = next_seq_;
+	bool may = may_locked(c);
 	for (auto &e : log_) {
-		if (e.first < since)
+		if (e.seq < since)
 			continue;
-		if (m.body.size() + e.second.size() > LOG_REPLY)
+		bool seen = e.sid.empty() ? may : c.manager || e.sid == c.sid;
+		if (seen && m.body.size() + e.text.size() > LOG_REPLY)
 			break;
-		m.body += e.second;
-		m.body += '\n';
-		next = e.first + 1;
+		if (seen) {
+			m.body += e.text;
+			m.body += '\n';
+		}
+		next = e.seq + 1;
 	}
 	if (next < first_seq())
 		next = first_seq();
@@ -162,6 +172,53 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	if (!valid_name(profile) ||
 	    GetFileAttributesW(profile_path(profile).c_str()) == INVALID_FILE_ATTRIBUTES)
 		return proto::error("no profile '" + profile + "'");
+	Msg r = start_locked(profile, profile_path(profile), c.sid);
+	if (r.ok())
+		managed_ = false;
+	return r;
+}
+
+Msg Session::connect_managed(const std::string &text, const std::string &sid)
+{
+	std::lock_guard<std::mutex> l(mu_);
+	if (stopping_)
+		return proto::error("the service is stopping");
+	if (state_ != State::disconnected)
+		return proto::error("a tunnel is up: '" + active_ + "'");
+	std::string err = check_profile(text);
+	if (!err.empty())
+		return proto::error(err);
+	// the service's own folder, never the profiles': one at a time
+	std::wstring path = managed_conf();
+	HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+			       FILE_ATTRIBUTE_NORMAL, nullptr);
+	DWORD n = 0;
+	bool ok = f != INVALID_HANDLE_VALUE &&
+		  WriteFile(f, text.data(), (DWORD)text.size(), &n, nullptr) && n == text.size();
+	DWORD e = GetLastError();
+	if (f != INVALID_HANDLE_VALUE)
+		CloseHandle(f);
+	if (!ok)
+		return proto::error("cannot store the profile: " + util::win_error(e));
+	// a label no profile can have (valid_name())
+	Msg r = start_locked("(managed)", path, sid);
+	if (r.ok())
+		managed_ = true;
+	else
+		DeleteFileW(path.c_str()); // its keys: not kept for nothing
+	return r;
+}
+
+Session::Tunnel Session::tunnel()
+{
+	std::lock_guard<std::mutex> l(mu_);
+	return {name(state_), state_ != State::disconnected && managed_, owner_, epoch_, died_,
+		died_why_};
+}
+
+Msg Session::start_locked(const std::string &profile, const std::wstring &path,
+			  const std::string &sid)
+{
 	// how long each step takes, for the log: a slow connect is one of them
 	ULONGLONG t0 = GetTickCount64();
 	std::wstring guid = setup::adapter_guid();
@@ -170,7 +227,7 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	ULONGLONG t_adapter = GetTickCount64() - t0;
 
 	Uvpn u;
-	std::string err = launch(profile, &u);
+	std::string err = launch(path, &u);
 	if (!err.empty())
 		return proto::error(err);
 	// The adapter is ours now: clear it (another VPN client may have
@@ -182,13 +239,20 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	u.resume();
 	started_ = GetTickCount64();
 	first_line_ = false;
+	last_problem_.clear();
 
-	log_.clear();
+	// the provider's lines since the last tunnel ended lead up to this
+	// one (its sign-in): kept
+	std::deque<Line> lead;
+	for (auto &e : log_)
+		if (!e.sid.empty() && e.seq >= ended_seq_)
+			lead.push_back(std::move(e));
+	log_ = std::move(lead);
 	epoch_++;
 	cv_.notify_all();
 	state_ = State::connecting;
 	active_ = profile;
-	owner_ = c.sid;
+	owner_ = sid;
 	HANDLE out = u.out; // the reader's to close
 	u.out = nullptr;
 	uvpn_ = u;
@@ -199,6 +263,11 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	file_bytes_ = 0;
 	refused_ = 0;
 	DeleteFileW((log_path() + L".1").c_str()); // the last session's older half
+	for (auto &e : log_) {
+		file_ << e.text << "\n";
+		file_bytes_ += e.text.size() + 1;
+	}
+	file_.flush();
 	append_locked("uvpn-service: connecting " + profile);
 	append_locked("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
 		      " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
@@ -211,15 +280,33 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	return proto::ok();
 }
 
-Msg Session::disconnect(const Caller &c)
+Msg Session::disconnect(const Caller &c, Tunnel *stopped)
+{
+	return stop(c, nullptr, stopped);
+}
+
+bool Session::disconnect_managed(const std::string &sid)
+{
+	Tunnel stopped;
+	stop(Caller::service(), &sid, &stopped);
+	return !stopped.state.empty();
+}
+
+Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopped)
 {
 	HANDLE proc = nullptr;
+	if (stopped)
+		*stopped = Tunnel{};
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		if (state_ == State::disconnected || !uvpn_.proc)
 			return proto::ok();
+		if (managed_sid && !(managed_ && owner_ == *managed_sid))
+			return proto::ok(); // not that tunnel: left alone
 		if (!may_locked(c))
 			return proto::error(NOT_OWNER);
+		if (stopped)
+			*stopped = {name(state_), managed_, owner_, epoch_};
 		if (state_ == State::connecting && !any_up_locked()) {
 			// a cancel: no server is up to say goodbye to, and uvpn
 			// may not even be listening yet.  The watcher sees it end
@@ -291,11 +378,17 @@ bool Session::may_locked(const Caller &c) const
 	return c.manager || (!c.sid.empty() && c.sid == owner_);
 }
 
-void Session::append_locked(const std::string &line)
+void Session::provider_line(const std::string &line, const std::string &sid)
+{
+	std::lock_guard<std::mutex> l(mu_);
+	append_locked("provider: " + line, sid);
+}
+
+void Session::append_locked(const std::string &line, const std::string &sid)
 {
 	// uvpn stamps its own lines; stamp ours the same way
 	std::string stamped = line;
-	if (line.rfind("uvpn-service:", 0) == 0) {
+	if (line.rfind("uvpn-service:", 0) == 0 || line.rfind("provider:", 0) == 0) {
 		SYSTEMTIME t;
 		GetLocalTime(&t);
 		char ts[32];
@@ -303,7 +396,7 @@ void Session::append_locked(const std::string &line)
 			 t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
 		stamped = ts + line;
 	}
-	log_.emplace_back(next_seq_++, stamped);
+	log_.push_back({next_seq_++, stamped, sid});
 	while (log_.size() > LOG_LINES)
 		log_.pop_front();
 	if (file_.is_open()) {
@@ -507,6 +600,11 @@ void Session::end_locked()
 	auth_clear_locked();
 	state_ = State::disconnected;
 	active_.clear();
+	// a provider's profile holds its keys: gone with its tunnel
+	if (managed_)
+		DeleteFileW(managed_conf().c_str());
+	managed_ = false;
+	ended_seq_ = next_seq_;
 }
 
 // Serve uvpn's requests until the channel closes
@@ -596,6 +694,12 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 			// for people only: no events in it.  Not to pass for ours either.
 			if (line.rfind("uvpn-service:", 0) == 0)
 				line = "uvpn: " + line;
+			if (line.find("could not") != std::string::npos ||
+			    line.find(" failed") != std::string::npos) {
+				// without uvpn's time stamp ("2026-12-17 13:03:47.794 ")
+				bool stamped = line.size() > 24 && line[4] == '-' && line[23] == ' ';
+				last_problem_ = stamped ? line.substr(24) : line;
+			}
 			append_locked(line);
 		}
 	}
@@ -626,5 +730,12 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 	DWORD code = 0;
 	GetExitCodeProcess(uvpn_.proc, &code);
 	append_locked("uvpn-service: uvpn exited with code " + std::to_string(code));
+	// not asked to stop: it ended by itself
+	if (state_ != State::disconnecting) {
+		died_ = epoch;
+		died_why_ = last_problem_.empty() ? "uvpn stopped unexpectedly (exit code " +
+							    std::to_string(code) + "). See Show log."
+						  : last_problem_ + " (uvpn stopped). See Show log.";
+	}
 	end_locked();
 }

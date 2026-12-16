@@ -86,6 +86,7 @@ executable('uvpn-service',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
   'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.cpp',
   'service/helper.cpp', 'service/wfp.cpp', 'service/netwatch.cpp', 'service/wayout.cpp',
+  'service/provider.cpp',
   service_res,
   include_directories : common_inc,
   cpp_args            : win_args,
@@ -93,7 +94,8 @@ executable('uvpn-service',
                          cpp.find_library('cfgmgr32'), cpp.find_library('advapi32'),
                          cpp.find_library('ole32'), cpp.find_library('shell32'),
                          cpp.find_library('iphlpapi'), cpp.find_library('ws2_32'),
-                         cpp.find_library('fwpuclnt'), netset_dep],
+                         cpp.find_library('fwpuclnt'), cpp.find_library('wtsapi32'),
+                         cpp.find_library('userenv'), netset_dep, phost_dep],
   install             : true)
 
 # The service's unit tests: Helper (with a stand-in for NetConfig), profiles,
@@ -119,3 +121,4 @@ test('gui', executable('uvpn-gui-test',
          'GUI_VECTORS' : meson.project_source_root() / 'test' / 'vectors'})
 
 subdir('gui')
+

@@ -10,6 +10,7 @@
 //   uvpn-service --uninstall      undo --install (admin)
 //   uvpn-service --ctl CMD ...    talk to the running service:
 //       status | connect NAME | disconnect | log | add FILE [NAME] | remove NAME
+//       sign-in | cancel | sign-out | remove-device | connect (managed mode)
 //
 // It keeps profiles (uvpn configs) in %ProgramData%\uvpn\config
 // (profiles.cpp), serves the pipe protocol in common/proto.h (pipe.cpp),
@@ -32,6 +33,7 @@
 #include "pipe.h"
 #include "profiles.h"
 #include "proto.h"
+#include "provider.h"
 #include "session.h"
 #include "setup.h"
 #include "util.h"
@@ -42,6 +44,7 @@ using util::narrow;
 namespace {
 
 HANDLE g_quit; // manual-reset: the service is stopping
+Providers *g_providers; // set while the service runs
 
 // ---------------------------------------------------------------------
 // Service plumbing
@@ -53,7 +56,9 @@ void report(DWORD state, DWORD wait_hint = 0)
 {
 	g_status.dwCurrentState = state;
 	g_status.dwControlsAccepted =
-		state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
+		state == SERVICE_RUNNING
+			? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE
+			: 0;
 	g_status.dwWaitHint = wait_hint;
 	g_status.dwCheckPoint++;
 	SetServiceStatus(g_status_h, &g_status);
@@ -61,6 +66,12 @@ void report(DWORD state, DWORD wait_hint = 0)
 
 DWORD WINAPI control(DWORD code, DWORD, LPVOID, LPVOID)
 {
+	// a user signed in or out: their provider
+	if (code == SERVICE_CONTROL_SESSIONCHANGE) {
+		if (g_providers)
+			g_providers->session_change();
+		return NO_ERROR;
+	}
 	if (code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN) {
 		report(SERVICE_STOP_PENDING, Session::STOP_WAIT_MS + 5000);
 		SetEvent(g_quit);
@@ -81,15 +92,21 @@ bool run()
 	// never destroyed: detached threads may use it until the process ends
 	Session *session = new Session();
 	session->init();
+	// likewise
+	Providers *providers = new Providers(*session);
+	providers->start();
+	g_providers = providers;
 	bool served = true;
 	std::thread server([&] {
-		served = serve(g_quit, *session);
+		served = serve(g_quit, *session, *providers);
 		if (!served)
 			SetEvent(g_quit);
 	});
 	WaitForSingleObject(g_quit, INFINITE);
 	session->stop_waiting();
 	server.join();
+	g_providers = nullptr;
+	providers->shutdown();
 	session->shutdown();
 	if (!served) {
 		event_log(EVENTLOG_ERROR_TYPE,
@@ -124,8 +141,10 @@ BOOL WINAPI console_ctrl(DWORD)
 int ctl(int argc, wchar_t **argv)
 {
 	if (argc < 1) {
-		fprintf(stderr, "usage: uvpn-service --ctl status|connect NAME|disconnect|log|"
-				"add FILE [NAME]|remove NAME|cr-response TEXT\n");
+		fprintf(stderr, "usage: uvpn-service --ctl status|connect [NAME]|disconnect|log|"
+				"add FILE [NAME]|remove NAME|cr-response TEXT|\n"
+				"  sign-in|cancel|sign-out|remove-device (managed mode; connect with\n"
+				"  no NAME is managed mode's)\n");
 		return 2;
 	}
 	std::string cmd = narrow(argv[0]);
@@ -150,7 +169,8 @@ int ctl(int argc, wchar_t **argv)
 			name = name.substr(0, name.find_last_of(L'.'));
 		}
 		req.set("name", narrow(name));
-	} else if (cmd != "status" && cmd != "disconnect" && cmd != "hello") {
+	} else if (cmd != "status" && cmd != "disconnect" && cmd != "hello" && cmd != "connect" &&
+		   cmd != "sign-in" && cmd != "cancel" && cmd != "sign-out" && cmd != "remove-device") {
 		return ctl(0, nullptr);
 	}
 
@@ -177,6 +197,11 @@ int ctl(int argc, wchar_t **argv)
 			       r.get("auth-peer").empty() ? ""
 							  : (" (peer " + r.get("auth-peer") + ")").c_str(),
 			       (r.get("auth-url") + r.get("auth-challenge")).c_str());
+		// managed mode's (GUI-CONTRACT.md), as they come
+		for (auto &f : r.fields)
+			if (f.first == "managed" || f.first.rfind("account", 0) == 0 ||
+			    f.first.rfind("tunnel-", 0) == 0)
+				printf("%s: %s\n", f.first.c_str(), f.second.c_str());
 	} else if (cmd == "log") {
 		fwrite(r.body.data(), 1, r.body.size(), stdout);
 	} else if (cmd == "hello") {
