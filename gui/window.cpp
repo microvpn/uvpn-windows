@@ -474,6 +474,10 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	rx_.set(m.rate.rx, now, animate && m.rated);
 	tx_.set(m.rate.tx, now, animate && m.rated);
 	if (up) {
+		// never under the log: while the window grows to them, or on a
+		// screen too short, they are cut, not drawn over
+		dc->PushAxisAlignedClip(D2D1::RectF(0, 0, W, sz.height - log_h),
+					D2D1_ANTIALIAS_MODE_ALIASED);
 		float shown = connected_at_ ? (float)motion::progress(connected_at_, FADE_MS, now) : 1;
 		if (shown < 1)
 			dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr,
@@ -523,6 +527,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 		y += gh + 22;
 		if (shown < 1)
 			dc->PopLayer();
+		dc->PopAxisAlignedClip();
 	}
 
 	// the peers
