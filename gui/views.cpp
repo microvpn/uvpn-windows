@@ -149,7 +149,7 @@ double ease_in_out(double t)
 
 void orb(Painter &p, D2D1_POINT_2F c, float r, OrbState s, double t, double egg)
 {
-	UINT32 edge = s == OrbState::connected ? col::ACCENT : s == OrbState::connecting ? col::WARN
+	UINT32 edge = s == OrbState::connected ? col::ORB_ON : s == OrbState::connecting ? col::WARN
 											: col::IDLE;
 	UINT32 core = s == OrbState::connected ? col::DOWNLOAD : s == OrbState::connecting ? col::UPLOAD
 											 : col::IDLE;

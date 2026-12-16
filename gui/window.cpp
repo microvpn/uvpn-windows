@@ -69,7 +69,7 @@ bool Window::create(HINSTANCE inst, const model::Model *m, Actions actions, HICO
 	wc.style = CS_DBLCLKS; // a profile double-clicked connects
 	RegisterClassExW(&wc);
 	UINT dpi = GetDpiForSystem();
-	w_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, L"uvpn",
+	w_ = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, CLASS, flavour::PRODUCT_W,
 			     WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
 			     MulDiv((int)WIDTH + 16, dpi, 96), MulDiv(700, dpi, 96), nullptr, nullptr,
 			     inst, this);
@@ -338,6 +338,8 @@ void Window::fit(bool at_once)
 void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 {
 	views::Painter p(canvas_, dc);
+	if (flavour::HAS_BACKGROUND) // the flavour's own, over Mica
+		dc->Clear(canvas::rgb(flavour::BACKGROUND));
 	const model::Model &m = *m_;
 	auto &f = fonts_;
 	float W = sz.width, cw = W - 2 * M;
@@ -392,7 +394,7 @@ void Window::draw(ID2D1DeviceContext *dc, D2D1_SIZE_F sz)
 	// the profile
 	std::string title;
 	if (!m.service_up)
-		title = "uvpn";
+		title = flavour::PRODUCT;
 	else if (m.profiles.empty())
 		title = "No profiles";
 	else

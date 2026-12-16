@@ -12,6 +12,9 @@
 ; `uvpn-service --install`, which installs the driver, creates the adapter
 ; and registers and starts the service; uninstall runs --uninstall.
 
+; The flavour's product, AppId and icon (flavour/flavour.py, in BuildDir)
+#include BuildDir + "\flavour.iss"
+
 #ifndef AppVersion
   #define AppVersion "0.1.3"
 #endif
@@ -19,7 +22,7 @@
   #define BuildDir "..\build"
 #endif
 #ifndef OutputName
-  #define OutputName "uvpn-" + AppVersion + "-setup"
+  #define OutputName FlavourId + "-" + AppVersion + "-setup"
 #endif
 #ifndef DriverDir
   #define DriverDir "..\driver\ovpn-dco"
@@ -29,16 +32,16 @@
 ; installs the driver.  Such a build installs only where test signing is on.
 
 [Setup]
-AppId={{6F1B8F2C-5C4E-4E7A-9D0B-2A7C3E9F41D6}
-AppName=uvpn
+AppId={#FlavourAppId}
+AppName={#FlavourProduct}
 AppVersion={#AppVersion}
 AppPublisher=OpenVPN Inc.
 VersionInfoCompany=OpenVPN Inc.
 VersionInfoCopyright=Copyright (C) 2026 OpenVPN Inc.
-VersionInfoProductName=uvpn
+VersionInfoProductName={#FlavourProduct}
 VersionInfoVersion={#AppVersion}
 AppPublisherURL=https://github.com/microvpn/uvpn-windows
-DefaultDirName={autopf}\uvpn
+DefaultDirName={autopf}\{#FlavourId}
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=admin
@@ -47,7 +50,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 OutputDir=output
 OutputBaseFilename={#OutputName}
+#ifdef FlavourIcon
+SetupIconFile={#FlavourIcon}
+#else
 SetupIconFile=..\gui\icons\connected.ico
+#endif
 UninstallDisplayIcon={app}\uvpn-gui.exe
 WizardStyle=modern
 CloseApplications=yes
@@ -60,7 +67,7 @@ SignedUninstaller=yes
 #endif
 
 [Tasks]
-Name: autostart; Description: "Start uvpn when signing in"
+Name: autostart; Description: "Start {#FlavourProduct} when signing in"
 
 [Files]
 Source: "{#BuildDir}\uvpn-service.exe";          DestDir: "{app}"; Flags: ignoreversion
@@ -74,7 +81,7 @@ Source: "{#TestCert}"; DestDir: "{tmp}"; DestName: "driver-test.cer"; Flags: del
 #endif
 
 [Icons]
-Name: "{autoprograms}\uvpn"; Filename: "{app}\uvpn-gui.exe"
+Name: "{autoprograms}\{#FlavourProduct}"; Filename: "{app}\uvpn-gui.exe"
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
@@ -82,7 +89,7 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
   Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\uvpn-gui.exe"; Description: "Start uvpn"; \
+Filename: "{app}\uvpn-gui.exe"; Description: "Start {#FlavourProduct}"; \
   Flags: postinstall nowait skipifsilent runasoriginaluser
 
 [UninstallRun]

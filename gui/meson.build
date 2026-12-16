@@ -4,13 +4,14 @@
 
 gui_res = winmod.compile_resources('uvpn-gui.rc',
   include_directories : rc_inc,
+  depends : flavour_gen,
   depend_files : files('../common/version.rc', 'uvpn-gui.manifest', 'icons/connected.ico',
                        'icons/connecting.ico', 'icons/disconnected.ico'))
 
 executable('uvpn-gui',
   'main.cpp', 'canvas.cpp', 'format.cpp', 'model.cpp', 'views.cpp', 'window.cpp', 'a11y.cpp',
   'map.cpp', 'map_sim.cpp', 'motion.cpp',
-  gui_res,
+  gui_res, flavour_gen[0],
   include_directories : [common_inc, include_directories('..')], # and version.h
   cpp_args            : win_args,
   win_subsystem       : 'windows',

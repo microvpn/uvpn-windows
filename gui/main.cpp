@@ -86,7 +86,7 @@ HWND owner()
 
 void error_box(const std::string &text)
 {
-	MessageBoxW(owner(), widen(text).c_str(), L"uvpn", MB_OK | MB_ICONERROR);
+	MessageBoxW(owner(), widen(text).c_str(), flavour::PRODUCT_W, MB_OK | MB_ICONERROR);
 }
 
 // Menus (the tray's) dark, as Windows 11 draws its own: rounded, over the
@@ -124,7 +124,7 @@ void tray_update(bool add)
 {
 	g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
 	g_nid.hIcon = g_icons[state_index()];
-	std::wstring tip = L"uvpn: " + (!g_model.service_up ? std::wstring(L"service not running")
+	std::wstring tip = std::wstring(flavour::PRODUCT_W) + L": " + (!g_model.service_up ? std::wstring(L"service not running")
 							    : widen(g_model.state));
 	if (!g_model.active.empty() && g_model.state != "disconnected")
 		tip += L" (" + widen(g_model.active) + L")";
@@ -205,7 +205,7 @@ void auth_url(const std::string &name, const std::string &url)
 	}
 	std::wstring q = widen(name) + L" asks you to sign in, in your browser, at\n\n" +
 			 widen(url) + L"\n\nOpen this page?";
-	if (MessageBoxW(owner(), q.c_str(), L"uvpn: sign in", MB_YESNO | MB_ICONQUESTION) != IDYES)
+	if (MessageBoxW(owner(), q.c_str(), (std::wstring(flavour::PRODUCT_W) + L": sign in").c_str(), MB_YESNO | MB_ICONQUESTION) != IDYES)
 		return;
 	// the polls went on under the question: the server may no longer ask
 	if (g_model.auth_seq != seq) {
@@ -464,7 +464,7 @@ void answered(const Msg &r)
 	if (!r.ok())
 		error_box(r.get("error"));
 	else if (!r.get("warning").empty())
-		MessageBoxW(owner(), widen(r.get("warning")).c_str(), L"uvpn",
+		MessageBoxW(owner(), widen(r.get("warning")).c_str(), flavour::PRODUCT_W,
 			    MB_OK | MB_ICONINFORMATION);
 	poll();
 }
@@ -526,7 +526,7 @@ void do_add()
 void do_remove(const std::string &name)
 {
 	std::wstring q = L"Remove the profile \x201c" + widen(name) + L"\x201d?";
-	if (MessageBoxW(owner(), q.c_str(), L"uvpn", MB_YESNO | MB_ICONQUESTION) == IDYES)
+	if (MessageBoxW(owner(), q.c_str(), flavour::PRODUCT_W, MB_YESNO | MB_ICONQUESTION) == IDYES)
 		do_request(Msg().set("cmd", "remove").set("name", name));
 }
 
@@ -555,7 +555,7 @@ LRESULT CALLBACK app_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 				 do_remove, show_log, [] { g_map.show(); }},
 				g_icons);
 		g_map.create(g_inst, &g_model, g_icons[5], g_icons[2]);
-		CreateWindowExW(0, LOG_CLASS, L"uvpn log", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+		CreateWindowExW(0, LOG_CLASS, (std::wstring(flavour::PRODUCT_W) + L" log").c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
 				CW_USEDEFAULT, MulDiv(760, GetDpiForSystem(), 96),
 				MulDiv(480, GetDpiForSystem(), 96), nullptr, nullptr, g_inst, nullptr);
 		poll();
@@ -639,7 +639,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int)
 		int sz = GetSystemMetrics(big ? SM_CXICON : SM_CXSMICON);
 		for (int i = 0; i < 3; i++)
 			g_icons[big * 3 + i] = (HICON)LoadImageW(
-				inst, MAKEINTRESOURCEW(IDI_DISCONNECTED + i), IMAGE_ICON, sz, sz, 0);
+				inst, MAKEINTRESOURCEW(flavour::HAS_ICON ? IDI_FLAVOUR : IDI_DISCONNECTED + i),
+				IMAGE_ICON, sz, sz, 0);
 	}
 	g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
 	dark_menus();
@@ -660,7 +661,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR cmdline, int)
 	RegisterClassExW(&wc);
 
 	// never shown: it holds the tray icon
-	if (!CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, L"uvpn", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
+	if (!CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, flavour::PRODUCT_W, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr,
 			     inst, nullptr))
 		return 1;
 	if (!tray)

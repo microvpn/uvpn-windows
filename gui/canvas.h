@@ -18,16 +18,19 @@
 
 #include <functional>
 
+#include "flavour.h"
+
 namespace canvas {
 
-// The look: colours as 0xRRGGBB
+// The look: colours as 0xRRGGBB, the flavour's where it sets them
 namespace colour {
-constexpr UINT32 ACCENT = 0x00ff9c;   // the logo's green: connected
+constexpr UINT32 ACCENT = flavour::ACCENT; // the logo's green: connected
+constexpr UINT32 ORB_ON = flavour::ORB_ON; // the orb's edge, connected
 constexpr UINT32 DOWNLOAD = 0x28d8ff; // the logo's cyan
 constexpr UINT32 UPLOAD = 0xf0a35e;
 constexpr UINT32 WARN = 0xf0c060; // connecting, sign-in needed
-constexpr UINT32 IDLE = 0x8a8f98; // disconnected
-constexpr UINT32 TEXT = 0xffffff;
+constexpr UINT32 IDLE = flavour::ORB_OFF; // disconnected
+constexpr UINT32 TEXT = flavour::TEXT;
 constexpr UINT32 TEXT_DIM = 0xa8adb5;
 } // namespace colour
 

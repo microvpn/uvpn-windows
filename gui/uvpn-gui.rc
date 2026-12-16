@@ -3,6 +3,7 @@
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 #include <windows.h>
 #include "resource.h"
+#include "flavour.rc"
 
 IDI_APP          ICON "icons/connected.ico"
 IDI_CONNECTED    ICON "icons/connected.ico"
