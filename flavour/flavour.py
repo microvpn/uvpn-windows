@@ -35,21 +35,20 @@ TEXTS = {
     'cancel': 'Cancel',
     'signing_in': 'Signing in…',
     'connecting': 'Connecting…',
-    'opening': 'Opening sign-in at {host}…',
     'in_use': 'In use by another user',
+    'not_set_up': 'This app is not set up on this computer. Ask your administrator.',
+    'starting': 'Starting\u2026',
     'error.generic': 'Something went wrong.',
     'error.network': 'Cannot reach the server. Check your connection.',
     'error.denied': 'The sign-in was refused.',
-    'error.expired': 'The sign-in took too long. Try again.',
+    'error.expired': 'Your session ended. Sign in again.',
+    'error.revoked': 'This device was removed. Sign in again.',
     'error.device': 'This device was not accepted.',
     'error.timeout': 'There was no answer. Try again.',
     'error.server': 'The server failed. Try again later.',
     'error.cancelled': '',
     'reason.user': '',
     'reason.signed-out': 'Signed out.',
-    'reason.revoked': 'This device was removed.',
-    'reason.suspended': 'Your access is suspended.',
-    'reason.stale': 'The settings are out of date. Sign in again.',
     'reason.error': 'The connection stopped because of an error.',
 }
 COLOURS = ('accent', 'background', 'text', 'orb-on', 'orb-off')
@@ -134,9 +133,8 @@ def check(f):
         if not known:
             continue  # a key of a later contract
         text(v, f'texts.{k}', 1, 128)
-        if [p for p in re.findall(r'\{[^}]*\}', v) if p != '{host}'] or \
-           re.sub(r'\{host\}', '', v).count('{') or re.sub(r'\{host\}', '', v).count('}'):
-            raise Refused(f'texts.{k}', 'a placeholder other than {host}')
+        if '{' in v or '}' in v:
+            raise Refused(f'texts.{k}', 'a placeholder: texts have none')
         out[k] = v
 
     support = f.get('support')

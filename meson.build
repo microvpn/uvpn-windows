@@ -100,8 +100,11 @@ test('service', executable('uvpn-service-test',
 # says of it, with the cases of uvpn's status contract (its docs/STATUS.md)
 test('gui', executable('uvpn-gui-test',
   'test/gui_test.cpp', 'gui/model.cpp', 'gui/format.cpp', 'gui/map_sim.cpp', 'gui/motion.cpp',
+  'gui/managed.cpp', flavour_gen[0],
   include_directories : [common_inc, include_directories('gui')],
   cpp_args            : win_args),
-  env : {'UVPN_VECTORS' : meson.project_source_root() / 'subprojects' / 'uvpn' / 'test' / 'vectors'})
+  env : {'UVPN_VECTORS' : meson.project_source_root() / 'subprojects' / 'uvpn' / 'test' / 'vectors',
+         # the GUI contract's own, until they move to uvpn's
+         'GUI_VECTORS' : meson.project_source_root() / 'test' / 'vectors'})
 
 subdir('gui')

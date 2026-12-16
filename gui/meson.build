@@ -10,7 +10,7 @@ gui_res = winmod.compile_resources('uvpn-gui.rc',
 
 executable('uvpn-gui',
   'main.cpp', 'canvas.cpp', 'format.cpp', 'model.cpp', 'views.cpp', 'window.cpp', 'a11y.cpp',
-  'map.cpp', 'map_sim.cpp', 'motion.cpp',
+  'map.cpp', 'map_sim.cpp', 'motion.cpp', 'managed.cpp',
   gui_res, flavour_gen[0],
   include_directories : [common_inc, include_directories('..')], # and version.h
   cpp_args            : win_args,

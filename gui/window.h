@@ -30,6 +30,8 @@ struct Actions {
 	std::function<void(const std::string &profile)> remove_profile;
 	std::function<void()> show_log;
 	std::function<void()> show_map;
+	// managed mode: a button's text key ("sign_in", "connect", ...)
+	std::function<void(const std::string &key)> managed;
 };
 
 // Also what a screen reader sees of it (a11y.h); Tab moves between what
@@ -53,12 +55,12 @@ public:
 	void invoke(const std::string &key) override;
 
 private:
-	enum { PRIMARY, LOG, SELECT, REMOVE, ADD, MAP };
+	enum { PRIMARY, LOG, SELECT, REMOVE, ADD, MAP, LINK };
 	struct Button {
 		D2D1_RECT_F r;
 		int id;
 		bool enabled;
-		std::string profile; // SELECT, REMOVE: whose
+		std::string profile; // SELECT, REMOVE: whose; LINK: its text key
 	};
 
 	static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp);
@@ -96,6 +98,7 @@ private:
 	views::Fonts fonts_;
 	views::PeerList list_;
 	std::vector<Button> buttons_;
+	std::string primary_key_; // managed mode: the primary button's text key
 	int hover_ = -1;          // the button under the mouse: its id
 	std::string hover_profile_; // and whose, for a profile's
 	std::vector<a11y::Item> items_; // as of the last draw, in reading order

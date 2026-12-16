@@ -68,6 +68,14 @@ public:
 	std::string auth_seq, auth_name, auth_peer, auth_url, auth_challenge;
 	bool auth_echo = false;
 
+	// managed mode (uvpn's docs/GUI-CONTRACT.md, section 1), cleaned; all
+	// empty when the service is not reached or has no provider for us
+	bool managed = false;       // managed=1: the provider is ours
+	bool managed_other = false; // managed=other: the console user's
+	std::string account, account_user, account_org, account_error, account_text;
+	bool enrolled = false;
+	std::string tunnel_owner, tunnel_reason, tunnel_text;
+
 	// over the peers up
 	uint64_t rx = 0, tx = 0;
 	Rate rate;

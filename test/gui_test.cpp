@@ -19,6 +19,7 @@
 #include "format.h"
 #include "map_sim.h"
 #include "model.h"
+#include "managed.h"
 #include "motion.h"
 #include "proto.h"
 
@@ -529,10 +530,10 @@ struct JsonReader {
 
 // The cases of @file in the vectors' folder; none, and a failed check, if
 // it cannot be read
-std::vector<Json> vector_cases(const char *file)
+std::vector<Json> vector_cases(const char *file, const char *env = "UVPN_VECTORS")
 {
-	const char *dir = getenv("UVPN_VECTORS");
-	std::string path = std::string(dir ? dir : "(UVPN_VECTORS not set)") + "/" + file;
+	const char *dir = getenv(env);
+	std::string path = std::string(dir ? dir : env) + "/" + file;
 	std::ifstream f(path, std::ios::binary);
 	std::stringstream ss;
 	ss << f.rdbuf();
@@ -564,6 +565,45 @@ void test_clean_vectors()
 		if (got != c["out"].s)
 			fprintf(stderr, "clean.json: \"%s\" differs\n", c["name"].s.c_str());
 		CHECK(got == c["out"].s);
+	}
+}
+
+// GUI-CONTRACT.md's managed screens: each case's steps, in order, against
+// one model
+void test_managed_vectors()
+{
+	for (auto &c : vector_cases("managed.json", "GUI_VECTORS")) {
+		model::Model m;
+		uint64_t now = 1000;
+		int step = 0;
+		for (auto &s : c["steps"].a) {
+			step++;
+			proto::Msg st;
+			if (s["status"].kind == Json::NUL) {
+				st.set("ok", "0").set("error", s["error"].s);
+			} else {
+				st.set("ok", "1");
+				for (auto &kv : s["status"].o) {
+					if (kv.second.kind == Json::ARR)
+						for (auto &x : kv.second.a)
+							st.set(kv.first, x.s);
+					else
+						st.set(kv.first, kv.second.s);
+				}
+			}
+			m.update(st, now += 1000);
+			managed::View v = managed::view(m);
+			const Json &e = s["expect"];
+			std::vector<std::string> buttons;
+			for (auto &b : e["buttons"].a)
+				buttons.push_back(b.s);
+			bool same = managed::name(v.screen) == e["screen"].s && v.line == e["line"].s &&
+				    v.under == e["under"].s && v.buttons == buttons;
+			if (!same)
+				fprintf(stderr, "managed.json: \"%s\", step %d: %s, line '%s'\n",
+					c["name"].s.c_str(), step, managed::name(v.screen), v.line.c_str());
+			CHECK(same);
+		}
 	}
 }
 
@@ -736,6 +776,7 @@ int main()
 	test_map_share();
 	test_clean_vectors();
 	test_peer_vectors();
+	test_managed_vectors();
 	test_rated();
 	test_sample_grid();
 	test_motion();

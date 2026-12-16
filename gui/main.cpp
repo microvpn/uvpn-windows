@@ -25,6 +25,7 @@
 #include <memory>
 #include <thread>
 
+#include "managed.h"
 #include "map.h"
 #include "model.h"
 #include "proto.h"
@@ -139,7 +140,7 @@ void tray_menu()
 {
 	bool idle = !g_model.service_up || g_model.state == "disconnected";
 	HMENU m = CreatePopupMenu();
-	AppendMenuW(m, MF_STRING, ID_TRAY_OPEN, L"&Open uvpn");
+	AppendMenuW(m, MF_STRING, ID_TRAY_OPEN, (L"&Open " + std::wstring(flavour::PRODUCT_W)).c_str());
 	AppendMenuW(m, MF_STRING | (idle ? MF_GRAYED : 0), ID_TRAY_DISCONNECT, L"&Disconnect");
 	AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
 	AppendMenuW(m, MF_STRING, ID_TRAY_EXIT, L"E&xit");
@@ -483,7 +484,8 @@ void do_async(const Msg &req, const char *state)
 		return;
 	if (!g_asking++)
 		g_asking_since = GetTickCount64();
-	g_model.state = state;
+	if (state)
+		g_model.state = state;
 	if (!req.get("name").empty())
 		g_model.active = req.get("name");
 	g_window.changed();
@@ -495,6 +497,48 @@ void do_async(const Msg &req, const char *state)
 		if (!PostMessageW(to, WM_ANSWER, 0, (LPARAM)r))
 			delete r;
 	}).detach();
+}
+
+// Remove this device: asks first, in the flavour's words
+bool confirm_remove()
+{
+	std::wstring q = widen(managed::text("remove_confirm")),
+		     ok = widen(managed::text("remove_confirm_ok")),
+		     no = widen(managed::text("cancel"));
+	TASKDIALOG_BUTTON buttons[] = {{IDOK, ok.c_str()}, {IDCANCEL, no.c_str()}};
+	TASKDIALOGCONFIG c = {sizeof(c)};
+	c.hwndParent = owner();
+	c.pszWindowTitle = flavour::PRODUCT_W;
+	c.pszMainInstruction = q.c_str();
+	c.pButtons = buttons;
+	c.cButtons = 2;
+	c.nDefaultButton = IDCANCEL;
+	int pressed = 0;
+	return SUCCEEDED(TaskDialogIndirect(&c, &pressed, nullptr, nullptr)) && pressed == IDOK;
+}
+
+// managed mode: a button, by its text key, as the GUI contract's command
+void do_managed(const std::string &key)
+{
+	// the provider opens its sign-in page in a browser: let that come to
+	// the front, as the user's click would have
+	if (key == "sign_in" || key == "connect")
+		AllowSetForegroundWindow(ASFW_ANY);
+	if (key == "connect") {
+		do_async(Msg().set("cmd", "connect"), "connecting");
+	} else if (key == "disconnect") {
+		do_async(Msg().set("cmd", "disconnect"), "disconnecting");
+	} else if (key == "sign_in") {
+		g_model.account = "signing-in";
+		do_async(Msg().set("cmd", "sign-in"), nullptr);
+	} else if (key == "cancel") {
+		do_async(Msg().set("cmd", "cancel"), nullptr);
+	} else if (key == "sign_out") {
+		do_async(Msg().set("cmd", "sign-out"), nullptr);
+	} else if (key == "remove_device" && confirm_remove()) {
+		g_model.account = "removing";
+		do_async(Msg().set("cmd", "remove-device"), nullptr);
+	}
 }
 
 void do_add()
@@ -552,7 +596,7 @@ LRESULT CALLBACK app_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 					 do_async(Msg().set("cmd", "connect").set("name", name), "connecting");
 				 },
 				 [] { do_async(Msg().set("cmd", "disconnect"), "disconnecting"); }, do_add,
-				 do_remove, show_log, [] { g_map.show(); }},
+				 do_remove, show_log, [] { g_map.show(); }, do_managed},
 				g_icons);
 		g_map.create(g_inst, &g_model, g_icons[5], g_icons[2]);
 		CreateWindowExW(0, LOG_CLASS, (std::wstring(flavour::PRODUCT_W) + L" log").c_str(), WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
