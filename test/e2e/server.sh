@@ -1,18 +1,24 @@
 #!/bin/bash
 # SPDX-License-Identifier: MPL-2.0
 # User data for an end-to-end test server on the image image.sh builds
-# (up.sh fills in X, N, FULL and the files): OpenVPN on UDP 1194 at
-# 10.N.0.1/24 and fdN::1/64, pushing its own DNS server for serverX.vpn,
-# where resource.serverX.vpn is a web page that names the server.  With
-# FULL=1 instead it pushes redirect-gateway and NATs the client to the
-# internet.  It powers off (and so terminates) after 90 minutes whatever
-# happens to the run.
+# (up.sh fills in X, N, MODE and the files): OpenVPN on UDP 1194 at
+# 10.N.0.1/24 and fdN::1/64.  MODE:
+# - split: it pushes its own DNS server for serverX.vpn, where
+#   resource.serverX.vpn is a web page that names the server;
+# - subnet: split, and a route to its own public address's /24, which
+#   covers the server itself;
+# - full: it pushes redirect-gateway and DNS 1.1.1.1, and NATs the client
+#   to the internet;
+# - halves: full, with 0.0.0.0/1 and 128.0.0.0/1 pushed as routes in
+#   place of redirect-gateway, which cover the server itself.
+# It powers off (and so terminates) after 90 minutes whatever happens to
+# the run.
 #
 # Copyright (C) 2026 OpenVPN Inc.
 # Author: Lev Stipakov <lev@lestisoftware.fi>
 X=@X@
 N=@N@
-FULL=@FULL@
+MODE=@MODE@
 set -eux
 exec > >(tee /dev/console) 2>&1
 shutdown -h +90 || true
@@ -43,11 +49,17 @@ tls-crypt $D/tc.key
 keepalive 10 60
 verb 3
 C
-if [ "$FULL" = 1 ]; then
-	cat >> server.conf <<C
-push "redirect-gateway def1"
-push "dns server 0 address 1.1.1.1"
+case $MODE in
+full | halves)
+	if [ $MODE = full ]; then
+		echo 'push "redirect-gateway def1"' >> server.conf
+	else
+		cat >> server.conf <<C
+push "route 0.0.0.0 128.0.0.0"
+push "route 128.0.0.0 128.0.0.0"
 C
+	fi
+	echo 'push "dns server 0 address 1.1.1.1"' >> server.conf
 	sysctl -w net.ipv4.ip_forward=1
 	nft -f - <<F
 table ip e2e {
@@ -57,13 +69,22 @@ table ip e2e {
 	}
 }
 F
-else
+	;;
+*)
 	cat >> server.conf <<C
 push "dns server 0 address 10.$N.0.1 fd$N::1"
 push "dns server 0 resolve-domains server$x.vpn"
 C
-fi
+	if [ $MODE = subnet ]; then
+		t=$(curl -fsS -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+			http://169.254.169.254/latest/api/token)
+		ip=$(curl -fsS -H "X-aws-ec2-metadata-token: $t" \
+			http://169.254.169.254/latest/meta-data/public-ipv4)
+		echo "push \"route ${ip%.*}.0 255.255.255.0\"" >> server.conf
+	fi
+	;;
+esac
 
 systemctl start e2e-openvpn
-[ "$FULL" = 1 ] || systemctl start e2e-dns e2e-http
+case $MODE in full | halves) ;; *) systemctl start e2e-dns e2e-http ;; esac
 echo "e2e server $X ready"

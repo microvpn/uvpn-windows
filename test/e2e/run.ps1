@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: MPL-2.0
-# The end-to-end tests, on a machine with uvpn installed, against the three
-# servers up.sh started (the profile in -Dir, their addresses in
-# $env:E2E_SERVER_A, _B and _C): serverA and serverB with split DNS,
-# serverC full tunnel, all in one profile, and A and B alone.  Each test
-# checks what it is about and that the session leaves nothing behind.  Exit code 1 if any
-# test failed.
+# The end-to-end tests, on a machine with uvpn installed, against the
+# servers up.sh started (the profiles in -Dir, their addresses in
+# $env:E2E_SERVER_A to _E): serverA and serverB with split DNS, serverC
+# full tunnel, all in one profile, and A and B alone; serverD and serverE
+# alone, each pushing a route that covers the server itself.  Each test
+# checks what it is about and that the session leaves nothing behind.
+# Exit code 1 if any test failed.
 #
 # Copyright (C) 2026 OpenVPN Inc.
 # Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -12,7 +13,8 @@ param([Parameter(Mandatory)][string]$Dir)
 
 $ErrorActionPreference = 'Stop'
 $c = 'C:\Program Files\uvpn\uvpn-service.exe'
-$servers = @{ A = $env:E2E_SERVER_A; B = $env:E2E_SERVER_B; C = $env:E2E_SERVER_C }
+$servers = @{ A = $env:E2E_SERVER_A; B = $env:E2E_SERVER_B; C = $env:E2E_SERVER_C
+	D = $env:E2E_SERVER_D; E = $env:E2E_SERVER_E }
 $results = [ordered]@{}
 
 function Ctl { & $c --ctl @args 2>&1 | Out-String }
@@ -42,6 +44,37 @@ function All-Up([int]$n = 3) {
 function Disconnect {
 	Ctl disconnect | Out-Null
 	Wait-Until { (State) -match 'disconnected' } 30 'disconnected'
+}
+
+# Server $x reached outside the tunnel, by a host route of its own
+function Assert-Outside([string]$x) {
+	$r = Find-NetRoute -RemoteIPAddress $servers[$x] -ErrorAction SilentlyContinue |
+		Where-Object DestinationPrefix | Select-Object -First 1
+	$how = "$($r.DestinationPrefix) via $($r.NextHop) on $($r.InterfaceAlias)"
+	if ($r.DestinationPrefix -ne "$($servers[$x])/32" -or $r.InterfaceIndex -eq $adapter.ifIndex) {
+		throw "server$x ($($servers[$x])) is reached through the tunnel: $how"
+	}
+	"server$x ($($servers[$x])) stays outside: $how"
+}
+
+# Pings to $addr through the tunnel for $secs seconds, all but one
+# answered, and server $x up all along: no reconnect
+function Assert-Stays-Up([string]$x, [string]$addr, [int]$secs) {
+	$t = Get-Date
+	$sent = 0
+	$got = 0
+	while (((Get-Date) - $t).TotalSeconds -lt $secs) {
+		$sent++
+		if (Test-Connection $addr -Count 1 -Quiet) { $got++ }
+		Start-Sleep -Milliseconds 500
+	}
+	if ($got -lt $sent - 1) { throw "$addr answered $got of $sent pings" }
+	$l = Peer-Line "server$x"
+	if ($l -notmatch 'state=up') { throw "server$x is not up: $l" }
+	if ($l -notmatch ' uptime=(\d+)' -or [int]$Matches[1] -lt $secs) { throw "server$x came up again: $l" }
+	$ups = ([regex]::Matches((Ctl log), "peer server${x}: up")).Count
+	if ($ups -ne 1) { throw "server$x came up $ups times" }
+	"$addr answered $got of $sent pings in $secs s; server$x up for $($Matches[1]) s, once"
 }
 
 # The address the internet sees
@@ -198,6 +231,8 @@ Write-Host (Ctl add "$Dir\three-servers.conf" e2e)
 (Get-Content "$Dir\three-servers.conf" -Raw) -replace '(?s)<pull>\s*name serverC.*?</pull>\s*', '' |
 	Set-Content "$Dir\two-servers.conf"
 Write-Host (Ctl add "$Dir\two-servers.conf" e2e-split)
+Write-Host (Ctl add "$Dir\halves.conf" e2e-halves)
+Write-Host (Ctl add "$Dir\subnet.conf" e2e-subnet)
 if (-not (LAN-DNS)) { throw "the runner's DNS server $lan_dns does not answer before any test" }
 $home_ip = Public-IP
 Write-Host "the internet sees this runner as $home_ip"
@@ -293,6 +328,56 @@ Test 'Split DNS only: DNS outside the tunnel is left alone' {
 	Assert-Clean 'after disconnect'
 }
 
+# serverD pushes 0.0.0.0/1 and 128.0.0.0/1, not redirect-gateway: uvpn
+# lists its address as a bypass, as a route covers it, and the helper keeps
+# it outside the tunnel, else the tunnel would carry its own packets
+Test 'Routes over its own server: serverD stays outside the tunnel' {
+	Ctl connect e2e-halves
+	Wait-Until { All-Up 1 } 240 'serverD up'
+	Assert-Outside D
+	$halves = @(Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix 0.0.0.0/1, 128.0.0.0/1 -ErrorAction SilentlyContinue)
+	if ($halves.Count -ne 2) { throw "$($halves.Count) of the /1 routes on the adapter" }
+	$log = Ctl log
+	if ($log -notmatch "$([regex]::Escape($servers.D)) stays outside the tunnel") { throw 'the helper does not log the bypass' }
+	if ($log -match 'traffic goes through the tunnel') { throw 'a redirect was set' }
+	$l = Peer-Line serverD
+	if ($l -match ' redirect=1' -or $l -notmatch ' routes=0\.0\.0\.0/1,128\.0\.0\.0/1( |$)') { throw "serverD's status: $l" }
+	"the /1 routes on the adapter, no redirect: $l"
+	$via = Public-IP
+	if ($via -ne $servers.D) { throw "the internet sees $via, not serverD ($($servers.D))" }
+	"the internet sees ${via}: serverD"
+	Assert-Stays-Up D 10.91.0.1 30
+	Disconnect
+	Assert-Clean 'after disconnect'
+	$after = Public-IP
+	if ($after -ne $home_ip) { throw "afterwards the internet sees $after, not $home_ip" }
+}
+
+# serverE pushes a route to its own public address's /24
+Test 'A route over its own subnet: serverE stays outside the tunnel' {
+	Ctl connect e2e-subnet
+	Wait-Until { All-Up 1 } 240 'serverE up'
+	Assert-Outside E
+	$net = ($servers.E -replace '\.\d+$', '.0') + '/24'
+	if (-not (Get-NetRoute -InterfaceIndex $adapter.ifIndex -DestinationPrefix $net -ErrorAction SilentlyContinue)) {
+		throw "no route to $net on the adapter"
+	}
+	if ((Ctl log) -notmatch "$([regex]::Escape($servers.E)) stays outside the tunnel") { throw 'the helper does not log the bypass' }
+	$l = Peer-Line serverE
+	if ($l -match ' redirect=1' -or $l -notmatch " routes=([^ ]*,)?$([regex]::Escape($net))(,| |$)") { throw "serverE's status: $l" }
+	"$net on the adapter: $l"
+	$a = (Resolve-DnsName resource.servere.vpn -Type A -DnsOnly).IPAddress
+	if ($a -ne '10.92.0.1') { throw "resource.servere.vpn is '$a', not 10.92.0.1" }
+	$page = (Invoke-WebRequest http://resource.servere.vpn/ -UseBasicParsing -TimeoutSec 10).Content.Trim()
+	if ($page -ne 'this is server E') { throw "resource.servere.vpn says '$page'" }
+	"resource.servere.vpn -> ${a}: '$page'"
+	Assert-Stays-Up E 10.92.0.1 20
+	$via = Public-IP
+	if ($via -ne $home_ip) { throw "the internet sees $via, not $home_ip" }
+	Disconnect
+	Assert-Clean 'after disconnect'
+}
+
 # with the DNS block on, so that its teardown is tested too
 Test 'uvpn killed' {
 	Ctl connect e2e
@@ -354,6 +439,8 @@ Test 'A standard user connects, but cannot add profiles' {
 
 Ctl remove e2e | Out-Null
 Ctl remove e2e-split | Out-Null
+Ctl remove e2e-halves | Out-Null
+Ctl remove e2e-subnet | Out-Null
 
 $summary = "## uvpn end-to-end`n`n| Test | Result |`n| --- | --- |`n"
 foreach ($k in $results.Keys) { $summary += "| $k | $($results[$k]) |`n" }
