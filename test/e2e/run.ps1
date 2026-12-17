@@ -481,6 +481,10 @@ Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
 		Wait-Until { (Field account) -eq 'signed-in' -and (All-Up 2) } 120 'signed in and connected by the provider'
 		if ((State) -notmatch '\(managed\)' -or (Field tunnel-owner) -ne 'self') { throw "not the managed tunnel: $(State), owner $(Field tunnel-owner)" }
 		if (-not (Test-Path C:\ProgramData\uvpn\managed.conf)) { throw 'no managed.conf while up' }
+		# the provider asked for disk encryption at sign-in: the service
+		# read it as SYSTEM and logged it (ENOTSUP where there is no BitLocker)
+		Wait-Until { (Ctl log) -match 'disk encryption: ' } 30 'the disk encryption read'
+		"provider: " + (((Ctl log) -split "`r?`n" | Where-Object { $_ -match 'disk encryption: ' } | Select-Object -Last 1).Trim())
 		# the GUI's Connect with a tunnel up is refused (the provider may replace it)
 		$r = Ctl connect
 		if ($r -notmatch 'disconnect first') { throw "a second connect: $r" }

@@ -48,6 +48,7 @@
 #include <thread>
 
 #include "caller.h"
+#include "disk.h"
 #include "phost.h"
 #include "proto.h"
 #include "session.h"
@@ -106,6 +107,8 @@ private:
 	std::string handle_locked(const P &p, const std::string &msg, const char *profile_error);
 	// no start, and the provider's managed tunnel stopped
 	void cancel_locked(const P &p);
+	// op=disk-encryption: read, then answered from Disk's thread
+	void read_disk_locked(const P &p, uint32_t read);
 	// is @p the current provider, and @launch its start?
 	bool live_locked(const P &p, unsigned launch) const;
 	void watch();
@@ -131,4 +134,6 @@ private:
 	// the watcher's own
 	std::string last_tunnel_;
 	uint64_t self_epoch_ = 0; // the session's epoch of the provider's tunnel, while it was up
+	// last, so that it goes first: its thread's answers use the rest
+	Disk disk_;
 };

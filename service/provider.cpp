@@ -98,6 +98,7 @@ void next_backoff(uint64_t &backoff, uint64_t ran_ms)
 Providers::Provider::Provider()
 {
 	ph_init(&host);
+	host.reads |= PH_READS_DISK; // disk.h
 }
 
 // ---------------------------------------------------------------------
@@ -139,6 +140,7 @@ void Providers::shutdown()
 	work_.notify_all();
 	watcher_.join();
 	worker_.join();
+	disk_.stop(); // its answers take mu_: not under it
 	if (p)
 		stop(p);
 }
@@ -382,7 +384,8 @@ void Providers::reader(P p, HANDLE chan, unsigned launch)
 					reply = "id=" + Msg::decode(msg).get("id").substr(0, 32) +
 						"\nstatus=error\nerrno=ESHUTDOWN\nmessage=stopping\n";
 			}
-			send(p, reply, launch);
+			if (!reply.empty()) // a read's comes when it is done
+				send(p, reply, launch);
 		}
 	} catch (...) {
 		// out of memory: as a closed channel
@@ -417,9 +420,41 @@ std::string Providers::handle_locked(const P &p, const std::string &msg, const c
 		work_.notify_one();
 	} else if (r.action == PH_STOP) {
 		cancel_locked(p);
+	} else if (r.action == PH_READ_DISK) {
+		read_disk_locked(p, r.read);
 	}
 	ph_out_free(&r.event);
 	return reply;
+}
+
+// op=disk-encryption: Disk reads it on its own thread, maybe from a read
+// of the last seconds; phost drops an answer that comes too late
+void Providers::read_disk_locked(const P &p, uint32_t read)
+{
+	disk_.ask([this, p, read](const DiskRead &d) {
+		std::vector<struct ph_volume> v;
+		std::string said = d.err.empty() ? "" : " " + d.err;
+		for (auto &x : d.volumes) {
+			v.push_back({x.name.c_str(), x.system ? 1 : 0, x.protection, x.conversion,
+				     x.error.empty() ? nullptr : x.error.c_str()});
+			said += " " + x.name +
+				(x.error.empty() ? " protection=" + std::to_string(x.protection) +
+							   " conversion=" + std::to_string(x.conversion)
+						 : " " + x.error);
+		}
+		struct ph_out o = {};
+		{
+			std::lock_guard<std::mutex> l(mu_);
+			ph_read_done(&p->host, read, d.err.empty() ? nullptr : d.err.c_str(),
+				     v.data(), v.size(), &o);
+		}
+		if (!o.len || o.failed) {
+			ph_out_free(&o); // dropped, or out of memory: phost answers ETIMEDOUT
+			return;
+		}
+		note(p, "disk encryption:" + (said.empty() ? std::string(" no volumes") : said));
+		send(p, text(o));
+	});
 }
 
 void Providers::cancel_locked(const P &p)
@@ -521,13 +556,22 @@ void Providers::watch()
 		{
 			std::lock_guard<std::mutex> l(mu_);
 			// a sign-in that timed out: the provider stops it
-			struct ph_out o = {};
-			ph_tick(&p->host, GetTickCount64(), &o);
+			struct ph_out o = {}, late = {};
+			ph_tick(&p->host, GetTickCount64(), &o, &late);
 			if (o.len) {
 				note(p, "no word from it on the sign-in in " +
 						std::to_string(PH_BUSY_MS / 60000) +
 						" minutes: signed out (timeout)");
 				events.push_back(text(o));
+			}
+			// a read with no answer: ETIMEDOUT (phost tries again if
+			// it could not write it)
+			if (late.len && !late.failed) {
+				note(p, "disk encryption: no answer in " +
+						std::to_string(PH_READ_MS / 1000) + " s (ETIMEDOUT)");
+				events.push_back(text(late));
+			} else {
+				ph_out_free(&late);
 			}
 			// a start under way is not the provider's to see: the
 			// worker tells a failure, and the next tick the outcome

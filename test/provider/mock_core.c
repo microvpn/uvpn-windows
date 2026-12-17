@@ -233,6 +233,9 @@ static void signed_in(struct mock_core *c)
 	/* signed in is connected: no press needed.  Signed in already and
 	 * up, this replaces the tunnel (a refresh) */
 	tunnel_up(c);
+	/* what a posture report would carry: the host reads it, and logs it */
+	struct buf b = op(c, "disk-encryption");
+	send(c, &b);
 }
 
 /* Paused by its controller: the tunnel stops, the user stays signed in */
@@ -327,7 +330,8 @@ void mock_core_input(struct mock_core *c, const char *msg, size_t len)
 		}
 		return; /* others: nothing to do */
 	}
-	/* a reply: nothing to do; a refused tunnel-up the GUI shows */
+	/* a reply: nothing to do; a refused tunnel-up the GUI shows, and
+	 * disk-encryption's the host logs */
 }
 
 void mock_core_poll(struct mock_core *c, const char *answer)
