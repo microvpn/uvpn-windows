@@ -35,6 +35,7 @@ TEXTS = {
     'cancel': 'Cancel',
     'signing_in': 'Signing in…',
     'connecting': 'Connecting…',
+    'disconnecting': 'Disconnecting…',
     'in_use': 'In use by another user',
     'not_set_up': 'This app is not set up on this computer. Ask your administrator.',
     'starting': 'Starting\u2026',
