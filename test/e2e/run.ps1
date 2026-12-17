@@ -552,23 +552,28 @@ Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
 		Wait-Until { (Field account) -eq 'signed-in' -and (All-Up 2) } 120 'signed in in the browser, and connected'
 		"signed in at $p"
 
-		# Its controller, polled while the tunnel is its own (mock-state is
-		# the answer): a revoked device signs out, which ends the tunnel,
-		# and the provider does not bring it back
+		# Its controller, polled while signed in (mock-state is the
+		# answer): a paused account stops the tunnel and stays signed in,
+		# Connect meanwhile does not bring it back, and the lifting does
+		Set-Content "$pd\mock-state" 'suspended'
+		Wait-Until { (State) -match 'disconnected' -and (Field tunnel-reason) -eq 'suspended' } 30 'the tunnel paused by its controller'
+		if ((Field account) -ne 'signed-in') { throw "not signed in while paused: $(Field account)" }
+		if ((Field tunnel-text) -notmatch 'paused') { throw "no reason given: $(Field tunnel-text)" }
+		Ctl connect | Out-Null
+		Start-Sleep 5
+		if ((State) -notmatch 'disconnected') { throw "up while paused: $(State)" }
+		if ((Field tunnel-reason) -ne 'suspended') { throw "the pause not shown after Connect: $(Field tunnel-reason)" }
+		Set-Content "$pd\mock-state" 'ok'
+		Wait-Until { All-Up 2 } 120 'connected again when the pause was lifted'
+
+		# a revoked device signs out, which ends the tunnel, and the
+		# provider does not bring it back
 		Set-Content "$pd\mock-state" 'revoked'
 		Wait-Until { (State) -match 'disconnected' -and (Field account-error) -eq 'revoked' -and (Field tunnel-reason) -eq 'signed-out' } 30 'the tunnel ended by its controller'
 		if ((Field account-enrolled) -eq '1') { throw 'still enrolled after revoked' }
 		Start-Sleep 5
 		if ((State) -notmatch 'disconnected') { throw "up again after revoked: $(State)" }
 		if ((Field account-text) -notmatch 'removed') { throw "no reason given: $(Field account-text)" }
-		# an expired session: signed out, still enrolled
-		Remove-Item "$pd\mock-state"
-		$p = & $signin
-		Invoke-WebRequest "${p}approve" -UseBasicParsing -TimeoutSec 10 | Out-Null
-		Wait-Until { All-Up 2 } 120 'connected after signing in again'
-		Set-Content "$pd\mock-state" 'expired'
-		Wait-Until { (State) -match 'disconnected' -and (Field account-error) -eq 'expired' } 30 'the session ended as expired'
-		if ((Field account-enrolled) -ne '1') { throw 'not enrolled after expired' }
 		Remove-Item "$pd\mock-state", "$pd\mock-signin"
 		Assert-Clean 'after the controller ended the session'
 

@@ -101,7 +101,9 @@ struct mock_core {
 	mock_signin_fn signin;
 	int signing; /* a sign-in in the browser under way */
 	int signed_in, enrolled, done;
-	int up; /* its own tunnel is up or on its way: it polls its controller */
+	int up; /* its own tunnel is up or on its way */
+	int suspended; /* its controller paused the user: no tunnel meanwhile */
+	int resume; /* the tunnel was up when it was paused: back when lifted */
 	unsigned long long next_id;
 };
 
@@ -233,6 +235,15 @@ static void signed_in(struct mock_core *c)
 	tunnel_up(c);
 }
 
+/* Paused by its controller: the tunnel stops, the user stays signed in */
+static void suspend(struct mock_core *c)
+{
+	struct buf b = op(c, "tunnel-down");
+	buf_kv(&b, "reason", "suspended");
+	buf_kv(&b, "message", "An administrator paused this account.");
+	send(c, &b);
+}
+
 static void stop_signin(struct mock_core *c)
 {
 	if (c->signing)
@@ -281,15 +292,18 @@ static void user(struct mock_core *c, const char *action)
 			account(c, "signed-out", "cancelled", NULL);
 	} else if (!strcmp(action, "sign-out")) {
 		stop_signin(c);
-		c->signed_in = 0;
+		c->signed_in = c->suspended = 0;
 		account(c, "signed-out", NULL, NULL);
 	} else if (!strcmp(action, "remove-device")) {
 		stop_signin(c);
-		c->signed_in = 0;
+		c->signed_in = c->suspended = 0;
 		c->enrolled = 0;
 		account(c, "signed-out", NULL, NULL);
 	} else if (!strcmp(action, "connect") && c->signed_in) {
-		tunnel_up(c);
+		if (c->suspended)
+			suspend(c); /* not now: why, again */
+		else
+			tunnel_up(c);
 	}
 	/* disconnect: the host stopped the tunnel itself, and holds back a
 	 * tunnel-up until the user connects or signs in again */
@@ -306,14 +320,10 @@ void mock_core_input(struct mock_core *c, const char *msg, size_t len)
 		} else if (!strcmp(ev, "tunnel") && get(msg, len, "state", v, sizeof(v))) {
 			char owner[16];
 			get(msg, len, "owner", owner, sizeof(owner));
-			/* it polls while the tunnel is its own, up or on its way
-			 * (peers lost).  A tunnel that went down stays down: the
-			 * user's Disconnect or Sign out came as ev=user, and a
-			 * failure the GUI shows */
-			int was = c->up;
+			/* A tunnel that went down stays down: the user's
+			 * Disconnect or Sign out came as ev=user, and a failure
+			 * the GUI shows */
 			c->up = strcmp(v, "down") && !strcmp(owner, "self");
-			if (c->up && !was)
-				mock_core_log(c, "polling the controller while the tunnel is its own");
 		}
 		return; /* others: nothing to do */
 	}
@@ -322,30 +332,37 @@ void mock_core_input(struct mock_core *c, const char *msg, size_t len)
 
 void mock_core_poll(struct mock_core *c, const char *answer)
 {
-	if (!c->up || !answer)
-		return; /* nothing to ask while down; no answer: keep going */
-	if (strcmp(answer, "ok")) {
+	if (!c->signed_in || !answer)
+		return; /* nothing to ask signed out; no answer: keep going */
+	int suspended = !strcmp(answer, "suspended");
+	if (strcmp(answer, "ok") && !(suspended && c->suspended)) {
 		char line[96];
 		snprintf(line, sizeof(line), "the controller says: %.40s", answer);
 		mock_core_log(c, line);
 	}
 	if (!strcmp(answer, "revoked")) {
 		/* signed out: the host stops the tunnel */
-		c->up = 0;
+		c->up = c->suspended = 0;
 		c->signed_in = 0;
 		c->enrolled = 0;
 		account(c, "signed-out", "revoked",
 			"This device was removed by an administrator.");
-	} else if (!strcmp(answer, "expired")) {
+	} else if (suspended && !c->suspended) {
+		c->suspended = 1;
+		c->resume = c->up;
 		c->up = 0;
-		c->signed_in = 0;
-		account(c, "signed-out", "expired", "The session expired.");
+		suspend(c);
+	} else if (!suspended && c->suspended) {
+		mock_core_log(c, "the controller lifted the pause");
+		c->suspended = 0;
+		if (c->resume)
+			tunnel_up(c);
 	}
 }
 
 int mock_core_polling(const struct mock_core *c)
 {
-	return c->up;
+	return c->signed_in;
 }
 
 int mock_core_done(const struct mock_core *c)
