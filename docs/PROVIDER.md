@@ -18,8 +18,9 @@ where a profile is uploaded and the sign-in approved.
 
 - An administrator registers the program in `HKLM\SOFTWARE\uvpn`, value
   `Provider` (a path); an installer built with `-Dprovider=PATH` ships
-  the program in `provider\` and registers it. The service starts nothing else, and never takes
-  a program, a path or a command from the provider.
+  the program in `provider\` and registers it. The service starts
+  nothing else, and never takes a program, a path or a command from the
+  provider.
 - The service starts it for the user at the console, on their desktop,
   with their unprivileged token, in a job, as
   `provider.exe --helper HANDLE`: the handle is its end of a
@@ -50,6 +51,7 @@ keys and events they do not know; an unknown op is `ENOTSUP`.
 | op | keys, body | errors |
 |---|---|---|
 | `tunnel-up` | body: the profile | `EINVAL` (no profile, or the profile check: the GUI shows why), `EPERM` (the hold), `EBUSY` (a tunnel it does not own) |
+| `tunnel-down` | `reason=CODE`, [`message`] | `EINVAL` (no code, or `user` or `signed-out`), `EBUSY` (a tunnel it does not own) |
 | `log` | `text` | `EAGAIN` (more than 30 lines in 10 s) |
 | `account-set` | `state=signed-out/signing-in/signed-in/removing`, [`enrolled=0/1`], [`user`], [`organisation`], [`message`], with `signed-out` [`error=CODE`] | `EINVAL` |
 
@@ -59,6 +61,15 @@ tunnel is up: the outcome comes as `ev=tunnel`. A newer `tunnel-up`
 replaces a profile not started yet. Until uvpn can reload a running
 tunnel, a replace is a stop, then a start. While a start is under way
 the service says nothing of the tunnel.
+
+**`tunnel-down`** stops the provider's tunnel, and any start not made
+yet, and keeps the user signed in: its controller suspended the user,
+say, or the device failed a check. `reason` is a code, `[a-z0-9-]`,
+that the GUI turns into its own text (`suspended`, `posture` and others
+the flavour names), and `message` says more. It sets no hold: the
+provider's own `tunnel-up` brings the tunnel back when its controller
+allows it. Meanwhile it answers the user's Connect with `tunnel-down`
+again, which keeps the reason shown.
 
 **`log`** adds a line of the provider's own to the service's log, which
 the user's GUI shows: what it did that the service cannot see (the
@@ -74,12 +85,11 @@ its start read as one.
 
 **`account-set`** is what the GUI shows of the account. `message` is
 shown while signing in (what to do: "Continue in your browser.") and
-when signed out (why: "Your access is suspended."). Signed out (or
+when signed out (why: "This device was removed."). Signed out (or
 removing) is disconnected: the service stops the provider's tunnel and
-any start not made yet. That is how a provider stops it, and the
-message says why. `error` is a code, `[a-z0-9-]`, that the GUI
-turns into its own text: `network`, `denied`, `expired`, `revoked`,
-`timeout` and others the flavour names.
+any start not made yet. `error` is a code, `[a-z0-9-]`, that the GUI
+turns into its own text: `network`, `denied`, `revoked`, `timeout` and
+others the flavour names.
 
 ## Events: service to provider
 
@@ -114,19 +124,20 @@ also sent `ev=user action=cancel`.
   connected. On `cancel` it stops waiting and closes the listener.
 - **On Connect** (`ev=user action=connect`), after the user's Disconnect,
   it sends `tunnel-up` again.
-- **While the tunnel is its own** (`ev=tunnel owner=self`, up or
-  connecting) it asks its controller what changed, as often as it needs
-  (once a minute, say), without holding up the messages from the
-  service: a new profile is a `tunnel-up` (a replace); a device revoked
-  or a session expired is `account-set state=signed-out error=revoked`
-  (or `expired`), and the service stops the tunnel. A controller it
-  cannot reach is no reason to stop the tunnel.
-- **A tunnel that went down stays down.** The user's Disconnect, Sign
-  out or Remove this device comes as `ev=user`, after the service has
-  stopped the tunnel; a failure as `ev=tunnel ... error=`, which the
-  GUI shows. The provider does not connect again by itself: nothing need
-  run while the tunnel is down. (The service holds back a `tunnel-up`
-  after the user's Disconnect anyway.)
+- **While signed in** it asks its controller what changed, as often as
+  it needs (once a minute, say), without holding up the messages from
+  the service: a new profile is a `tunnel-up` (a replace); a device
+  revoked is `account-set state=signed-out enrolled=0 error=revoked`,
+  and the service stops the tunnel; the user suspended is `tunnel-down
+  reason=suspended`, and the lifting of it a `tunnel-up` if the tunnel
+  was up then. A controller it cannot reach is no reason to stop the
+  tunnel.
+- **A tunnel the user stopped, or that failed, stays down.** The user's
+  Disconnect, Sign out or Remove this device comes as `ev=user`, after
+  the service has stopped the tunnel; a failure as `ev=tunnel ...
+  error=`, which the GUI shows. The provider does not connect again
+  until the user's Connect or Sign in (and the service holds back a
+  `tunnel-up` after the user's Disconnect anyway).
 - **Its session** (tokens, keys) it keeps itself, DPAPI-protected for
   its user, so that a restart of the provider finds the user signed in.
 
@@ -142,7 +153,8 @@ the service do is bounded:
   never a tunnel the user connected by hand.
 - **The hold:** a provider may connect whenever it has a profile, unless
   the user's last action was Disconnect, Sign out or Remove this device;
-  it may always disconnect. The user's Connect or Sign in clears it, or
+  it may always disconnect (`tunnel-down`, or signed out), which sets no
+  hold. The user's Connect or Sign in clears it, or
   a new login session; a restart of the provider does not.
 - **Text** is one line: control characters dropped, cut at 256 bytes on
   a UTF-8 character.

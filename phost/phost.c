@@ -257,6 +257,31 @@ static void tunnel_up(struct ph_host *h, const char *msg, size_t len,
 	ok(r);
 }
 
+/* tunnel-down: the provider stops its tunnel and stays signed in, saying
+ * why (its controller suspended the user, say).  No hold: its own
+ * tunnel-up brings the tunnel back when the controller allows it */
+static void tunnel_down(struct ph_host *h, const char *msg, size_t len,
+			const struct ph_tunnel *t, struct ph_reply *r)
+{
+	char reason[40], text[PH_TEXT + 1];
+	get(msg, len, "reason", reason, sizeof(reason));
+	/* user and signed-out are the host's own reasons */
+	if (!ph_valid_code(reason) || !strcmp(reason, "user") ||
+	    !strcmp(reason, "signed-out")) {
+		refused(r, "EINVAL", "reason: a code of the provider's");
+		return;
+	}
+	if (t->owner == PH_OTHER && !t->starting) {
+		refused(r, "EBUSY", "another tunnel is up");
+		return;
+	}
+	text_of(msg, len, "message", text, sizeof(text));
+	ph_tunnel_reason(h, reason, text[0] ? text : NULL);
+	if (t->owner == PH_SELF || t->starting)
+		r->action = PH_STOP;
+	ok(r);
+}
+
 static void account_set(struct ph_host *h, const char *msg, size_t len,
 			const struct ph_tunnel *t, uint64_t now, struct ph_reply *r)
 {
@@ -349,6 +374,8 @@ void ph_request(struct ph_host *h, const char *msg, size_t len,
 	get(msg, len, "op", op, sizeof(op));
 	if (!strcmp(op, "tunnel-up"))
 		tunnel_up(h, msg, len, t, profile_error, r);
+	else if (!strcmp(op, "tunnel-down"))
+		tunnel_down(h, msg, len, t, r);
 	else if (!strcmp(op, "account-set"))
 		account_set(h, msg, len, t, now, r);
 	else if (!strcmp(op, "log"))

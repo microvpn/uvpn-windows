@@ -41,7 +41,6 @@ TEXTS = {
     'error.generic': 'Something went wrong.',
     'error.network': 'Cannot reach the server. Check your connection.',
     'error.denied': 'The sign-in was refused.',
-    'error.expired': 'Your session ended. Sign in again.',
     'error.revoked': 'This device was removed. Sign in again.',
     'error.device': 'This device was not accepted.',
     'error.timeout': 'There was no answer. Try again.',
@@ -50,6 +49,8 @@ TEXTS = {
     'reason.user': '',
     'reason.signed-out': 'Signed out.',
     'reason.error': 'The connection stopped because of an error.',
+    'reason.suspended': 'Your organisation has paused your access.',
+    'reason.posture': 'This device does not meet your organisation\'s requirements.',
 }
 COLOURS = ('accent', 'background', 'text', 'orb-on', 'orb-off')
 MODES = ('vanilla', 'managed')
