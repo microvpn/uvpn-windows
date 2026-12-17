@@ -2,7 +2,8 @@
 // Unit tests for uvpn-service: what it takes from uvpn (Helper, which
 // assumes uvpn is compromised), from users (profiles and their names), the
 // message format both use, and how a server's way out of the machine
-// follows the network (wayout, NetWatch).  Run by "meson test".
+// follows the network (wayout, NetWatch), and the disk encryption read
+// for the provider (Disk).  Run by "meson test".
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -19,6 +20,7 @@
 #include <thread>
 #include <vector>
 
+#include "disk.h"
 #include "helper.h"
 #include "netops.h"
 #include "netwatch.h"
@@ -666,6 +668,110 @@ void test_netwatch()
 	CHECK(n == settled);
 }
 
+// ---------------------------------------------------------------------
+// Disk encryption: WMI's rows as volumes, and Disk's one read at a time
+
+void test_volume_of()
+{
+	VolumeRow r;
+	r.letter = "C:", r.device = "\\\\?\\Volume{1}\\", r.type = 0, r.protection = 1,
+	r.conversion = 1;
+	auto v = volume_of(r); // on
+	CHECK(v && v->name == "C:" && v->system && v->protection == 1 && v->conversion == 1 &&
+	      v->error.empty());
+	r.type = 1, r.protection = 0, r.conversion = 0; // off, a data volume
+	v = volume_of(r);
+	CHECK(v && !v->system && v->protection == 0 && v->conversion == 0 && v->error.empty());
+	r.protection = 0, r.conversion = 2; // encrypting: the numbers, never a verdict
+	v = volume_of(r);
+	CHECK(v && v->protection == 0 && v->conversion == 2 && v->error.empty());
+	r.protection = 2, r.locked = true; // locked
+	v = volume_of(r);
+	CHECK(v && v->error == "locked");
+	r.locked = false, r.protection.reset(); // WMI left it out
+	v = volume_of(r);
+	CHECK(v && v->error == "unreadable");
+	r.protection = 1, r.conversion.reset();
+	CHECK(volume_of(r)->error == "unreadable");
+	r.letter.clear(), r.conversion = 1; // no letter: its path
+	v = volume_of(r);
+	CHECK(v && v->name == r.device && v->error.empty());
+	r.type = 2; // removable: left out
+	CHECK(!volume_of(r));
+	r.type.reset(); // no type (older Windows): fixed, not the system's
+	v = volume_of(r);
+	CHECK(v && !v->system);
+}
+
+void test_disk()
+{
+	// the answers, as given
+	for (const char *err : {"ENOTSUP", "ETIMEDOUT", "EIO"}) {
+		Disk d([&](DWORD) { DiskRead r; r.err = err; return r; });
+		std::atomic<int> n{0};
+		std::string got;
+		d.ask([&](const DiskRead &r) { got = r.err; ++n; });
+		CHECK(wait_for(n, 1, 1000) && got == err);
+	}
+
+	// one read, kept: asks within the cache are answered from it
+	std::atomic<int> reads{0}, n{0};
+	DWORD timeout = 0;
+	{
+		Disk d(
+			[&](DWORD t) {
+				timeout = t;
+				++reads;
+				DiskRead r;
+				r.volumes.push_back({"C:", true, 1, 1, ""});
+				return r;
+			},
+			300, 1234);
+		size_t vols = 0;
+		d.ask([&](const DiskRead &r) { vols = r.volumes.size(); ++n; });
+		CHECK(wait_for(n, 1, 1000) && vols == 1 && timeout == 1234);
+		d.ask([&](const DiskRead &) { ++n; });
+		CHECK(wait_for(n, 2, 1000) && reads == 1);
+		Sleep(400); // past the cache: read again
+		d.ask([&](const DiskRead &) { ++n; });
+		CHECK(wait_for(n, 3, 1000) && reads == 2);
+	}
+
+	// asks during a slow read wait for it: one read for them all
+	reads = 0, n = 0;
+	{
+		Disk d(
+			[&](DWORD) {
+				++reads;
+				Sleep(200);
+				return DiskRead{};
+			},
+			0);
+		d.ask([&](const DiskRead &) { ++n; });
+		Sleep(50);
+		for (int i = 0; i < 5; i++)
+			d.ask([&](const DiskRead &) { ++n; });
+		CHECK(wait_for(n, 6, 2000));
+		CHECK(reads <= 2); // the first, then one for the five
+	}
+
+	// stopped during a read: it waits for it, and answers no one
+	n = 0;
+	{
+		Disk d([&](DWORD) {
+			Sleep(200);
+			return DiskRead{};
+		});
+		d.ask([&](const DiskRead &) { ++n; });
+		Sleep(50);
+		d.stop();
+		CHECK(n == 0);
+		d.ask([&](const DiskRead &) { ++n; }); // after stop(): nothing
+		Sleep(100);
+		CHECK(n == 0);
+	}
+}
+
 } // namespace
 
 int main()
@@ -684,6 +790,8 @@ int main()
 	test_wayout_roam();
 	test_wayout_choice();
 	test_netwatch();
+	test_volume_of();
+	test_disk();
 	printf("%d checks, %d failed\n", g_checks, g_failed);
 	return g_failed ? 1 : 0;
 }
