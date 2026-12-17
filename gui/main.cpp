@@ -71,6 +71,10 @@ UINT g_taskbar_created;
 int g_asking;
 ULONGLONG g_asking_since;
 constexpr ULONGLONG ASK_PAUSE_MS = 10000; // polls wait for an answer at most this
+// A service that took the status request but is busy (applying uvpn's
+// network settings, which can wait on the firewall): the last status
+// stands this long before the GUI says it does not answer
+constexpr ULONGLONG LATE_MS = 60000;
 NOTIFYICONDATAW g_nid;
 
 model::Model g_model;
@@ -290,11 +294,23 @@ void poll()
 }
 
 // The status poll() asked for
+ULONGLONG g_late_since; // the service has been busy since, 0 if not
+
 void polled(const Msg &status)
 {
 	g_polling = false;
 	if (g_asking && GetTickCount64() - g_asking_since < ASK_PAUSE_MS)
 		return; // asked before a request the service is now busy with
+	// busy, not gone: what it said last stands for a while
+	ULONGLONG now = GetTickCount64();
+	if (status.get("late") == "1" && g_model.service_up) {
+		if (!g_late_since)
+			g_late_since = now;
+		if (now - g_late_since < LATE_MS)
+			return;
+	} else {
+		g_late_since = 0;
+	}
 	g_model.update(status, GetTickCount64());
 	std::string tray = g_model.service_up ? g_model.state + " " + g_model.active +
 							" " + std::to_string(g_model.peers_up()) + "/" +
