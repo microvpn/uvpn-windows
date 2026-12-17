@@ -183,6 +183,8 @@ struct Logo {
 	ComPtr<ID2D1Bitmap> png;
 };
 
+void fit_svg(ID2D1SvgDocument *svg);
+
 Logo &logo(ID2D1DeviceContext *dc)
 {
 	static Logo l;
@@ -203,6 +205,7 @@ Logo &logo(ID2D1DeviceContext *dc)
 		ComPtr<ID2D1DeviceContext5> dc5;
 		if (SUCCEEDED(dc->QueryInterface(IID_PPV_ARGS(&dc5))))
 			dc5->CreateSvgDocument(st.Get(), D2D1::SizeF(100, 100), &l.svg);
+		fit_svg(l.svg.Get());
 		return l;
 	}
 	ComPtr<IWICImagingFactory> wic;
@@ -217,6 +220,32 @@ Logo &logo(ID2D1DeviceContext *dc)
 				       nullptr, 0, WICBitmapPaletteTypeMedianCut)))
 		dc->CreateBitmapFromWicBitmap(conv.Get(), &l.png);
 	return l;
+}
+
+// A logo drawn into the viewport draw_logo() gives it: a size of its own
+// on the root (<svg width="66" height="65">) would draw it at that size
+// from the corner.  The size goes, kept as the viewBox if there is none,
+// which then scales into the viewport, centred
+void fit_svg(ID2D1SvgDocument *svg)
+{
+	ComPtr<ID2D1SvgElement> root;
+	if (!svg || (svg->GetRoot(&root), !root))
+		return;
+	if (!root->IsAttributeSpecified(L"viewBox")) {
+		D2D1_SVG_LENGTH w = {}, h = {};
+		if (SUCCEEDED(root->GetAttributeValue(L"width", D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &w,
+						      sizeof(w))) &&
+		    SUCCEEDED(root->GetAttributeValue(L"height", D2D1_SVG_ATTRIBUTE_POD_TYPE_LENGTH, &h,
+						      sizeof(h))) &&
+		    w.units == D2D1_SVG_LENGTH_UNITS_NUMBER && h.units == D2D1_SVG_LENGTH_UNITS_NUMBER &&
+		    w.value > 0 && h.value > 0) {
+			D2D1_SVG_VIEWBOX vb = {0, 0, w.value, h.value};
+			root->SetAttributeValue(L"viewBox", D2D1_SVG_ATTRIBUTE_POD_TYPE_VIEWBOX, &vb,
+						sizeof(vb));
+		}
+	}
+	root->RemoveAttribute(L"width");
+	root->RemoveAttribute(L"height");
 }
 
 // The logo, @side DIPs square, centred on @c
