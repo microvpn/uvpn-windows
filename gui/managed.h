@@ -2,7 +2,8 @@
 // Managed mode's screens: what the window shows for a status, as uvpn's
 // docs/GUI-CONTRACT.md (section 3) says, row for row.  The reference for
 // the other platforms' GUIs, which implement the same table and run the
-// same vectors (test/vectors/managed.json): standard C++ only, no windows.
+// same vectors (uvpn's test/vectors/managed.json): standard C++ only, no
+// windows.
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>

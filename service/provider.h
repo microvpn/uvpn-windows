@@ -12,7 +12,7 @@
 // their desktop (docs/PROVIDER.md).  It talks to the service alone, over
 // a channel it inherits (--helper HANDLE).  What it may ask, what the
 // user's presses do, the account and the GUI's fields are phost's
-// (phost/phost.h); this is the rest: the process, the channel, the
+// (uvpn's phost/phost.h); this is the rest: the process, the channel, the
 // console, and the tunnel through the session.  The GUI of
 // its user sees it in the status and steers it with the commands of
 // GUI-CONTRACT.md; any other user's GUI sees that it is someone else's.
