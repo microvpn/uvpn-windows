@@ -17,9 +17,10 @@
  *                      program serves on 127.0.0.1 (Approve or Deny), as a
  *                      real provider waits for its redirect there;
  *                      without it Sign in succeeds at once
- *   mock-state         its controller's answer while the tunnel is up,
- *                      read every POLL_MS: "revoked" or "expired" ends
- *                      the session; none is "ok"
+ *   mock-state         its controller's answer while signed in, read
+ *                      every POLL_MS: "revoked" signs out, "suspended"
+ *                      stops the tunnel until the answer is "ok"; none
+ *                      is the console's (the page's): "ok" unless paused
  *
  * One thread: it waits for the channel's read (overlapped, so a write
  * never waits for it), the sign-in listener, and the poll's timeout.
@@ -199,7 +200,8 @@ static void reply(SOCKET s, const char *status, const char *body)
 #define CONSOLE                                                                         \
 	"<h2>Mock controller</h2><p>As an administrator would: "                        \
 	"<a href=\"/revoke\">Remove this device</a> &middot; "                           \
-	"<a href=\"/expire\">End the session</a></p>"
+	"<a href=\"/suspend\">Pause this account</a> &middot; "                          \
+	"<a href=\"/lift\">Lift the pause</a></p>"
 /* the profile: sent as the request's body by the page's own script */
 #define UPLOAD                                                                          \
 	"<p><input type=file id=f accept=\".ovpn,.conf\"> "                              \
@@ -229,16 +231,37 @@ static void page(SOCKET s, const char *title, const char *top, int signing)
 	reply(s, "200 OK", body);
 }
 
-/* the console's answer, at once, as the next poll would bring it */
-static void control(SOCKET s, const char *answer)
+/* the console's pause: the controller's answer while no mock-state says
+ * otherwise */
+static int g_paused;
+
+static const char *console_answer(void)
+{
+	return g_paused ? "suspended" : "ok";
+}
+
+/* the console's change, at once, as the next poll would bring it */
+static void control(SOCKET s, const char *what)
 {
 	if (!mock_core_polling(g_core)) {
-		page(s, "Mock controller", "<p>Not connected: nothing to end.</p>", 0);
+		page(s, "Mock controller", "<p>Not signed in: nothing to do.</p>", 0);
 		return;
 	}
-	mock_core_log(g_core, "the console asks the controller to sign it out");
-	mock_core_poll(g_core, answer);
-	page(s, "Mock controller", "<p>Done: the provider signed out.</p>", 0);
+	const char *done;
+	if (!strcmp(what, "revoke")) {
+		mock_core_log(g_core, "the console removes this device");
+		g_paused = 0;
+		mock_core_poll(g_core, "revoked");
+		done = "<p>Done: the device was removed, and the provider signed out.</p>";
+	} else {
+		g_paused = !strcmp(what, "suspend");
+		mock_core_log(g_core, g_paused ? "the console pauses the account"
+					       : "the console lifts the pause");
+		mock_core_poll(g_core, console_answer());
+		done = g_paused ? "<p>Done: the account is paused, and its tunnel stopped.</p>"
+				: "<p>Done: the pause is lifted.</p>";
+	}
+	page(s, "Mock controller", done, 0);
 }
 
 /* @name's value in the request's headers ("" if none), into @out */
@@ -353,9 +376,11 @@ static int serve(void)
 			mock_core_log(g_core, "denied in the browser");
 			outcome = 0;
 		} else if (!strncmp(req, "GET /revoke ", 12)) {
-			control(s, "revoked");
-		} else if (!strncmp(req, "GET /expire ", 12)) {
-			control(s, "expired");
+			control(s, "revoke");
+		} else if (!strncmp(req, "GET /suspend ", 13)) {
+			control(s, "suspend");
+		} else if (!strncmp(req, "GET /lift ", 10)) {
+			control(s, "lift");
 		} else if (!strncmp(req, "POST /profile ", 14)) {
 			upload(s, req, n, head_len);
 		} else {
@@ -407,7 +432,7 @@ int wmain(int argc, wchar_t **argv)
 		ResetEvent(o.hEvent);
 		if (!ReadFile(g_chan, buf, MOCK_MSG_MAX, NULL, &o) && GetLastError() != ERROR_IO_PENDING)
 			break;
-		/* the controller, now and then while its tunnel is up; the
+		/* the controller, now and then while signed in; the
 		 * browser's sign-in when it comes */
 		HANDLE ev[2] = {o.hEvent, g_listen_ev};
 		DWORD w;
@@ -427,7 +452,7 @@ int wmain(int argc, wchar_t **argv)
 			char *answer = read_beside(L"mock-state", &len);
 			if (answer)
 				answer[strcspn(answer, "\r\n ")] = '\0';
-			mock_core_poll(core, answer ? answer : "ok");
+			mock_core_poll(core, answer ? answer : console_answer());
 			free(answer);
 		}
 		if (!GetOverlappedResult(g_chan, &o, &n, FALSE))

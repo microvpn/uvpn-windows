@@ -14,9 +14,10 @@
  * It talks to no controller.  Sign in succeeds at once, or in the browser
  * when the shell offers it, and connects: signed in is connected.  Connect
  * after the user's Disconnect sends the profile again; nothing else does:
- * a tunnel that went down stays down.  While its tunnel is its own it
- * polls a pretend controller (the shell's answer): revoked or expired
- * signs it out, and the host stops the tunnel.
+ * a tunnel that went down stays down.  While signed in it polls a
+ * pretend controller (the shell's answer): revoked signs it out, and the
+ * host stops the tunnel; suspended stops the tunnel (tunnel-down) and
+ * keeps it signed in, and the lifting of it brings the tunnel back.
  *
  * A message is "key=value" lines, then, for a profile, an empty line and
  * the body.  Plain C, owned and bounded buffers: nothing is read past a
@@ -64,10 +65,10 @@ void mock_core_input(struct mock_core *c, const char *msg, size_t len);
 void mock_core_signed_in(struct mock_core *c, int approved);
 
 /* Its controller's answer to a poll, which the shell makes now and then
- * while the core's tunnel is up (mock_core_polling): "ok", "revoked" or
- * "expired"; NULL if it could not be reached, which stops nothing */
+ * while the core is signed in (mock_core_polling): "ok", "revoked" or
+ * "suspended"; NULL if it could not be reached, which stops nothing */
 void mock_core_poll(struct mock_core *c, const char *answer);
-/* Whether it polls now: its own tunnel is up */
+/* Whether it polls now: it is signed in */
 int mock_core_polling(const struct mock_core *c);
 /* The profile tunnel-up hands over from now on (a copy; NULL: none).
  * -1 if out of memory, and the old one stays */
