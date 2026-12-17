@@ -370,8 +370,9 @@ void test_map_share()
 
 // --- the status contract's test vectors (uvpn: docs/STATUS.md) ----------
 //
-// test/vectors/clean.json and peer.json in the uvpn submodule; meson passes
-// their folder in UVPN_VECTORS.  Every GUI of uvpn's runs the same cases.
+// test/vectors/clean.json, peer.json and managed.json in the uvpn
+// submodule; meson passes their folder in UVPN_VECTORS.  Every GUI of
+// uvpn's runs the same cases.
 
 namespace {
 
@@ -528,12 +529,12 @@ struct JsonReader {
 	}
 };
 
-// The cases of @file in the vectors' folder; none, and a failed check, if
-// it cannot be read
-std::vector<Json> vector_cases(const char *file, const char *env = "UVPN_VECTORS")
+// The cases of @file in uvpn's vectors (UVPN_VECTORS); none, and a failed
+// check, if it cannot be read
+std::vector<Json> vector_cases(const char *file)
 {
-	const char *dir = getenv(env);
-	std::string path = std::string(dir ? dir : env) + "/" + file;
+	const char *dir = getenv("UVPN_VECTORS");
+	std::string path = std::string(dir ? dir : "UVPN_VECTORS") + "/" + file;
 	std::ifstream f(path, std::ios::binary);
 	std::stringstream ss;
 	ss << f.rdbuf();
@@ -572,7 +573,7 @@ void test_clean_vectors()
 // one model
 void test_managed_vectors()
 {
-	for (auto &c : vector_cases("managed.json", "GUI_VECTORS")) {
+	for (auto &c : vector_cases("managed.json")) {
 		model::Model m;
 		uint64_t now = 1000;
 		int step = 0;

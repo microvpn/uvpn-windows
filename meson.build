@@ -81,22 +81,16 @@ flavour_gen = custom_target('flavour',
   build_by_default : true)
 
 test('flavour', python,
-  args : ['-I', files('flavour/flavour.py'), 'vectors', files('test/vectors/flavour.json')])
+  args : ['-I', files('flavour/flavour.py'), 'vectors',
+          meson.project_source_root() / 'subprojects' / 'uvpn' / 'test' / 'vectors' / 'flavour.json'])
 
 # uvpn's network settings as one set (its src/netset.c): the helper parses,
 # checks and applies uvpn's net-set with the same code uvpn builds it with
 netset_dep = uvpn_proj.get_variable('netset_dep')
 
-# phost: the host's side of a provider, portable C; meant for uvpn next to
-# netset.c (a dependency as netset_dep is), here until it moves
-phost_dep = declare_dependency(
-  link_with           : static_library('phost', 'phost/phost.c'),
-  include_directories : include_directories('phost'))
-test('phost', executable('uvpn-phost-test', 'test/phost_test.c', dependencies : phost_dep))
-# its fuzz target, on generated inputs in every build; with clang,
-# -fsanitize=fuzzer,address builds the same file for libFuzzer
-test('phost-fuzz', executable('uvpn-phost-fuzz',
-  'test/fuzz/phost_fuzz.c', 'test/fuzz/phost_fuzz_main.c', dependencies : phost_dep))
+# phost: the host's side of a provider (uvpn's phost/, its docs/PROVIDER.md);
+# its tests and fuzz target are uvpn's
+phost_dep = dependency('uvpn-phost')
 
 executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
@@ -133,9 +127,7 @@ test('gui', executable('uvpn-gui-test',
   'gui/managed.cpp', flavour_gen[0],
   include_directories : [common_inc, include_directories('gui')],
   cpp_args            : win_args),
-  env : {'UVPN_VECTORS' : meson.project_source_root() / 'subprojects' / 'uvpn' / 'test' / 'vectors',
-         # the GUI contract's own, until they move to uvpn's
-         'GUI_VECTORS' : meson.project_source_root() / 'test' / 'vectors'})
+  env : {'UVPN_VECTORS' : meson.project_source_root() / 'subprojects' / 'uvpn' / 'test' / 'vectors'})
 
 subdir('gui')
 
