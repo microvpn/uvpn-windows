@@ -284,7 +284,7 @@ const netset_ops APPLY_OPS = {
 } // namespace
 
 Helper::Helper(NetOps &net, Notice notice)
-	: net_(net), notice_(std::move(notice)), in_force_(new netset)
+	: net_(net), notice_(std::move(notice)), in_force_(new uvpn_netset)
 {
 	netset_init(in_force_.get());
 }
@@ -300,7 +300,7 @@ int Helper::net_set(const Msg &req)
 {
 	if (!req.body.empty())
 		throw Fail{"EINVAL", "unexpected body"};
-	std::unique_ptr<netset> want(new netset);
+	std::unique_ptr<uvpn_netset> want(new uvpn_netset);
 	netset_init(want.get());
 	for (auto &f : req.fields) {
 		if (f.first == "op" || f.first == "id")
@@ -315,7 +315,7 @@ int Helper::net_set(const Msg &req)
 	return apply(*want);
 }
 
-int Helper::apply(const netset &want)
+int Helper::apply(const uvpn_netset &want)
 {
 	steps_.clear();
 	Apply x{net_};
@@ -334,7 +334,7 @@ int Helper::apply(const netset &want)
 
 void Helper::clear()
 {
-	netset none;
+	uvpn_netset none;
 	netset_init(&none);
 	try {
 		apply(none);

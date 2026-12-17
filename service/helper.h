@@ -20,7 +20,7 @@
 #include "netops.h"
 #include "proto.h"
 
-struct netset;
+struct uvpn_netset;
 
 class Helper {
 public:
@@ -42,11 +42,11 @@ public:
 
 private:
 	int net_set(const proto::Msg &req);
-	int apply(const netset &want);
+	int apply(const uvpn_netset &want);
 
 	NetOps &net_;
 	Notice notice_;
 	bool hello_ = false;
-	std::unique_ptr<netset> in_force_; // what net-set put in force
+	std::unique_ptr<uvpn_netset> in_force_; // what net-set put in force
 	std::vector<std::string> steps_;    // what the last apply changed
 };
