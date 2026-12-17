@@ -57,9 +57,12 @@ service_res = winmod.compile_resources('service/uvpn-service.rc',
 # and icon, and the installer's product, checked and generated at build time
 python = find_program('python3', 'python')
 flavour_dir = get_option('flavour') == '' ? meson.project_source_root() / 'flavour' / 'uvpn' : get_option('flavour')
+# (its depfile names the logo and icon too: a new one is built in)
 flavour_gen = custom_target('flavour',
   output       : ['flavour.h', 'flavour.rc', 'flavour.iss'],
-  command      : [python, '-I', files('flavour/flavour.py'), 'gen', flavour_dir, '@OUTDIR@'],
+  command      : [python, '-I', files('flavour/flavour.py'), 'gen', flavour_dir, '@OUTDIR@',
+                  '@DEPFILE@'],
+  depfile      : 'flavour.d',
   depend_files : [flavour_dir / 'flavour.json'],
   build_by_default : true)
 
