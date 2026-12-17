@@ -107,12 +107,13 @@ jobs:
 
       # The example flavour (test/flavour: managed, its own name, logo and
       # icon), so a branded build is built and checked on every push.  Its
-      # installer goes to its own folder and artifact, never a release.
+      # installer ships the mock provider, a demo of managed mode, and goes
+      # to its own folder and artifact, never a release.
       - name: Build the example flavour
         shell: pwsh
         run: |
           $env:PKG_CONFIG = "$env:VCPKG_INSTALLED\x64-windows\tools\pkgconf\pkgconf.exe"
-          meson setup build-example --vsenv -Dflavour="$pwd\test\flavour" `
+          meson setup build-example --vsenv -Dflavour="$pwd\test\flavour" -Dprovider=mock `
             --pkg-config-path "$env:VCPKG_INSTALLED\x64-windows-static\lib\pkgconfig"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           meson compile -C build-example

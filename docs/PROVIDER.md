@@ -10,12 +10,15 @@ managed tunnel as uvpn's `docs/GUI-CONTRACT.md` says.
 The provider is a separate program so that its code can stay out of
 this repository and never runs as SYSTEM: it runs with the user's
 token. `test/provider/` is a mock provider: a demo of managed mode for
-the GUI and the e2e test, not a model of a real one.
+the GUI and the e2e test, not a model of a real one.  CI's example
+flavour installer ships it (`-Dprovider=mock`): Sign in opens its page,
+where a profile is uploaded and the sign-in approved.
 
 ## Running it
 
 - An administrator registers the program in `HKLM\SOFTWARE\uvpn`, value
-  `Provider` (a path). The service starts nothing else, and never takes
+  `Provider` (a path); an installer built with `-Dprovider=PATH` ships
+  the program in `provider\` and registers it. The service starts nothing else, and never takes
   a program, a path or a command from the provider.
 - The service starts it for the user at the console, on their desktop,
   with their unprivileged token, in a job, as

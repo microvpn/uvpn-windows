@@ -4,3 +4,5 @@
 
 option('flavour', type : 'string', value : '',
   description : 'The flavour folder, with its flavour.json and assets (uvpn\'s docs/GUI-CONTRACT.md); empty: flavour/uvpn')
+option('provider', type : 'string', value : '',
+  description : 'The provider the installer ships and registers (docs/PROVIDER.md): empty for none, mock for the demo (test/provider), or the path of a program')

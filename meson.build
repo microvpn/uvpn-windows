@@ -122,10 +122,22 @@ test('gui', executable('uvpn-gui-test',
 
 subdir('gui')
 
-# A mock provider for managed mode's tests: a portable core (no platform in
-# it) and a Windows shell on the service's channel.  Never installed.
+# A mock provider for managed mode's tests and demo: a portable core (no
+# platform in it) and a Windows shell on the service's channel.  Installed
+# only by an installer built with -Dprovider=mock.
 mock_provider = executable('uvpn-mock-provider',
   'test/provider/mock_main.c', 'test/provider/mock_core.c',
   c_args              : win_args,
   dependencies        : [cc.find_library('ole32'), cc.find_library('shell32'),
                          cc.find_library('ws2_32')])
+
+# The provider the installer ships and registers (installer/uvpn.iss), from
+# -Dprovider: none, the mock, or a program of the build's maker
+provider = get_option('provider')
+provider_iss = configuration_data()
+# Windows' separators, which Inno Setup's ExtractFileName takes
+provider_exe = provider == 'mock' ? meson.current_build_dir() / 'uvpn-mock-provider.exe' : provider
+provider_iss.set('PROVIDER_EXE', provider_exe.replace('/', '\\'))
+provider_iss.set('PROVIDER_MOCK', provider == 'mock' ? '1' : '')
+configure_file(input : 'installer/provider.iss.in', output : 'provider.iss',
+  configuration : provider_iss)
