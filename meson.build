@@ -97,7 +97,7 @@ executable('uvpn-service',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
   'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.cpp',
   'service/helper.cpp', 'service/wfp.cpp', 'service/netwatch.cpp', 'service/wayout.cpp',
-  'service/provider.cpp',
+  'service/provider.cpp', 'service/disk.cpp',
   service_res,
   include_directories : common_inc,
   cpp_args            : win_args,
@@ -106,19 +106,22 @@ executable('uvpn-service',
                          cpp.find_library('ole32'), cpp.find_library('shell32'),
                          cpp.find_library('iphlpapi'), cpp.find_library('ws2_32'),
                          cpp.find_library('fwpuclnt'), cpp.find_library('wtsapi32'),
-                         cpp.find_library('userenv'), netset_dep, phost_dep],
+                         cpp.find_library('userenv'), cpp.find_library('oleaut32'),
+                         cpp.find_library('wbemuuid'), netset_dep, phost_dep],
   install             : true)
 
 # The service's unit tests: Helper (with a stand-in for NetConfig), profiles,
-# the message format, the way out to a server and the network watcher
+# the message format, the way out to a server, the network watcher and the
+# disk encryption read
 test('service', executable('uvpn-service-test',
   'test/service_test.cpp', 'service/helper.cpp', 'service/profiles.cpp',
-  'service/wayout.cpp', 'service/netwatch.cpp',
+  'service/wayout.cpp', 'service/netwatch.cpp', 'service/disk.cpp',
   include_directories : [common_inc, include_directories('service')],
   cpp_args            : win_args,
   dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
                          cpp.find_library('shell32'), cpp.find_library('ws2_32'),
-                         cpp.find_library('iphlpapi'), netset_dep]))
+                         cpp.find_library('iphlpapi'), cpp.find_library('oleaut32'),
+                         cpp.find_library('wbemuuid'), netset_dep]))
 
 # The GUI's model (the status parsed, rates, peaks, the graph) and what it
 # says of it, with the cases of uvpn's status contract (its docs/STATUS.md)
