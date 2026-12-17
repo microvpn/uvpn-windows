@@ -79,6 +79,7 @@ View view(const model::Model &m)
 		v.line = "in_use";
 	} else if (m.state == "disconnecting") {
 		v.screen = Screen::disconnecting;
+		v.line = "disconnecting";
 	} else if (m.state == "connected") {
 		v.screen = Screen::connected;
 		v.buttons = {"disconnect"};
