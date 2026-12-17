@@ -20,6 +20,8 @@
 #endif
 ; The flavour's product, AppId and icon (flavour/flavour.py, in BuildDir)
 #include BuildDir + "\flavour.iss"
+; The provider to ship and register, if any (-Dprovider, in BuildDir)
+#include BuildDir + "\provider.iss"
 #ifndef OutputName
   #define OutputName FlavourId + "-" + AppVersion + "-setup"
 #endif
@@ -78,6 +80,10 @@ Source: "{#DriverDir}\win10\ovpn-dco.*"; DestDir: "{app}\driver"; Check: not IsW
 #ifdef TestCert
 Source: "{#TestCert}"; DestDir: "{tmp}"; DestName: "driver-test.cer"; Flags: deleteafterinstall
 #endif
+#if ProviderExe != ""
+; managed mode's provider, run by the service for the user at the console
+Source: "{#ProviderExe}"; DestDir: "{app}\provider"; Flags: ignoreversion
+#endif
 
 [Icons]
 Name: "{autoprograms}\{#FlavourProduct}"; Filename: "{app}\uvpn-gui.exe"
@@ -86,6 +92,15 @@ Name: "{autoprograms}\{#FlavourProduct}"; Filename: "{app}\uvpn-gui.exe"
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; \
   ValueName: "uvpn"; ValueData: """{app}\uvpn-gui.exe"" --tray"; \
   Flags: uninsdeletevalue; Tasks: autostart
+#if ProviderExe != ""
+; the service reads it when it starts (--install, below, starts it)
+Root: HKLM; Subkey: "Software\uvpn"; ValueType: string; ValueName: "Provider"; \
+  ValueData: "{app}\provider\{#ExtractFileName(ProviderExe)}"; Flags: uninsdeletevalue
+#endif
+
+[UninstallDelete]
+; what the mock's demo writes beside it
+Type: filesandordirs; Name: "{app}\provider"
 
 [Run]
 Filename: "{app}\uvpn-gui.exe"; Description: "Start {#FlavourProduct}"; \
@@ -137,6 +152,11 @@ begin
     Exec(ExpandConstant('{sys}\certutil.exe'),
          ExpandConstant('-f -addstore TrustedPublisher "{tmp}\driver-test.cer"'), '', SW_HIDE,
          ewWaitUntilTerminated, Code);
+#endif
+#if ProviderMock != ""
+    // the demo signs in in the browser, on the mock's own page, where a
+    // profile is uploaded too (test/provider/mock_main.c)
+    SaveStringToFile(ExpandConstant('{app}\provider\mock-signin'), 'browser', False);
 #endif
     if not Exec(ExpandConstant('{app}\uvpn-service.exe'), '--install', '',
                 SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
