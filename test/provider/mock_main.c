@@ -6,9 +6,13 @@
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
  *
- * For tests only.  The service starts it with nothing but --helper, so it
- * reads the rest next to itself, where only administrators can write:
- *   mock-profile.conf  the profile it hands over on Connect (required)
+ * For tests and demos only (test/provider/demo.ps1 sets one up).  The
+ * service starts it with nothing but --helper, so it reads the rest next
+ * to itself, where only administrators can write:
+ *   mock-profile.conf  the profile it hands over on Connect, unless the
+ *                      user uploaded one on the sign-in page (kept in
+ *                      %LOCALAPPDATA%\uvpn-mock\profile.ovpn); with
+ *                      neither, Approve waits for an upload
  *   mock-signin        if there: Sign in in the browser, a page this
  *                      program serves on 127.0.0.1 (Approve or Deny), as a
  *                      real provider waits for its redirect there;
@@ -128,15 +132,67 @@ static const char *signin(void *ctx, int start)
 	return g_page;
 }
 
+/* The user's own profile, uploaded on the page: kept where the user (who
+ * the mock runs as) may write, %LOCALAPPDATA%\uvpn-mock\profile.ovpn */
+static int user_profile_path(wchar_t *path, size_t cap, int make_dir)
+{
+	const wchar_t *base = _wgetenv(L"LOCALAPPDATA");
+	if (!base || _snwprintf(path, cap, L"%ls\\uvpn-mock", base) < 0)
+		return -1;
+	if (make_dir)
+		CreateDirectoryW(path, NULL);
+	return wcsncat_s(path, cap, L"\\profile.ovpn", _TRUNCATE) ? -1 : 0;
+}
+
+static char *read_user_profile(size_t *len)
+{
+	wchar_t path[MAX_PATH];
+	if (user_profile_path(path, MAX_PATH, 0) < 0)
+		return NULL;
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return NULL;
+	LARGE_INTEGER size;
+	char *buf = NULL;
+	DWORD got = 0;
+	if (GetFileSizeEx(f, &size) && size.QuadPart && size.QuadPart < MOCK_MSG_MAX / 2 &&
+	    (buf = malloc((size_t)size.QuadPart + 1)) &&
+	    ReadFile(f, buf, (DWORD)size.QuadPart, &got, NULL) && got == size.QuadPart) {
+		buf[got] = '\0';
+		*len = got;
+	} else {
+		free(buf);
+		buf = NULL;
+	}
+	CloseHandle(f);
+	return buf;
+}
+
+static int save_user_profile(const char *p, size_t len)
+{
+	wchar_t path[MAX_PATH];
+	if (user_profile_path(path, MAX_PATH, 1) < 0)
+		return -1;
+	HANDLE f = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE)
+		return -1;
+	DWORD n = 0;
+	BOOL ok = WriteFile(f, p, (DWORD)len, &n, NULL) && n == len;
+	CloseHandle(f);
+	return ok ? 0 : -1;
+}
+
 static void reply(SOCKET s, const char *status, const char *body)
 {
-	char r[2048];
-	int n = snprintf(r, sizeof(r),
+	char head[256];
+	int n = snprintf(head, sizeof(head),
 			 "HTTP/1.1 %s\r\nContent-Type: text/html; charset=utf-8\r\n"
-			 "Content-Length: %u\r\nConnection: close\r\n\r\n%s",
-			 status, (unsigned)strlen(body), body);
-	if (n > 0 && n < (int)sizeof(r))
-		send(s, r, n, 0);
+			 "Content-Length: %u\r\nConnection: close\r\n\r\n",
+			 status, (unsigned)strlen(body));
+	if (n > 0 && n < (int)sizeof(head)) {
+		send(s, head, n, 0);
+		send(s, body, (int)strlen(body), 0);
+	}
 }
 
 #define PAGE "<!doctype html><body style=\"font-family:sans-serif;margin:3em\">"
@@ -144,21 +200,113 @@ static void reply(SOCKET s, const char *status, const char *body)
 	"<h2>Mock controller</h2><p>As an administrator would: "                        \
 	"<a href=\"/revoke\">Remove this device</a> &middot; "                           \
 	"<a href=\"/expire\">End the session</a></p>"
+/* the profile: sent as the request's body by the page's own script */
+#define UPLOAD                                                                          \
+	"<p><input type=file id=f accept=\".ovpn,.conf\"> "                              \
+	"<button onclick=\"up()\">Upload</button> <span id=s></span></p>"                \
+	"<script>function up(){var f=document.getElementById('f').files[0];"            \
+	"if(!f)return;fetch('/profile',{method:'POST',body:f}).then(function(r){"      \
+	"return r.text()}).then(function(t){document.getElementById('s').textContent=t;" \
+	"setTimeout(function(){location.reload()},800)})}</script>"
+
+/* The page, with what is known of the profile and its upload */
+static void page(SOCKET s, const char *title, const char *top, int signing)
+{
+	char body[4096];
+	char prof[160];
+	if (mock_core_has_profile(g_core))
+		snprintf(prof, sizeof(prof), "<p>Profile: set. Another one:</p>");
+	else
+		snprintf(prof, sizeof(prof),
+			 "<p><b>No profile yet.</b> Pick the .ovpn file the tunnel should use:</p>");
+	snprintf(body, sizeof(body),
+		 PAGE "<title>%s</title>%s%s" UPLOAD "%s%s", title, top, prof,
+		 signing && mock_core_has_profile(g_core)
+			 ? "<p><a href=\"/approve\">Approve</a> &middot; <a href=\"/deny\">Deny</a></p>"
+			 : signing ? "<p><a href=\"/deny\">Deny</a></p>"
+				   : "",
+		 signing ? "" : CONSOLE);
+	reply(s, "200 OK", body);
+}
 
 /* the console's answer, at once, as the next poll would bring it */
 static void control(SOCKET s, const char *answer)
 {
 	if (!mock_core_polling(g_core)) {
-		reply(s, "200 OK", PAGE "<p>Not connected: nothing to end.</p>" CONSOLE);
+		page(s, "Mock controller", "<p>Not connected: nothing to end.</p>", 0);
 		return;
 	}
 	mock_core_log(g_core, "the console asks the controller to sign it out");
 	mock_core_poll(g_core, answer);
-	reply(s, "200 OK", PAGE "<p>Done: the provider signed out.</p>" CONSOLE);
+	page(s, "Mock controller", "<p>Done: the provider signed out.</p>", 0);
 }
 
-/* One request to the listener: the page, its answer or the console.
- * Returns 1 or 0 for Approve or Deny, -1 for anything else */
+/* @name's value in the request's headers ("" if none), into @out */
+static void header(const char *req, const char *name, char *out, size_t cap)
+{
+	size_t nl = strlen(name);
+	out[0] = '\0';
+	for (const char *l = strstr(req, "\r\n"); l && l[2] != '\r'; l = strstr(l + 2, "\r\n")) {
+		if (!_strnicmp(l + 2, name, nl) && l[2 + nl] == ':') {
+			const char *v = l + 3 + nl;
+			while (*v == ' ')
+				v++;
+			size_t n = strcspn(v, "\r\n");
+			if (n >= cap)
+				n = cap - 1;
+			memcpy(out, v, n);
+			out[n] = '\0';
+			return;
+		}
+	}
+}
+
+/* The profile, POSTed by the page's script: only from the page itself
+ * (another site's script carries its own Origin) */
+static void upload(SOCKET s, char *req, int have, int head_len)
+{
+	char origin[96], clen[24];
+	header(req, "Origin", origin, sizeof(origin));
+	header(req, "Content-Length", clen, sizeof(clen));
+	size_t want = strtoul(clen, NULL, 10);
+	size_t page_len = strlen(g_page);
+	if (page_len < 2 || strncmp(origin, g_page, page_len - 1) || origin[page_len - 1]) {
+		reply(s, "403 Forbidden", "Refused: not from this page.");
+		return;
+	}
+	if (!want || want >= MOCK_MSG_MAX / 2) {
+		reply(s, "400 Bad Request", "That is empty, or too large for a profile.");
+		return;
+	}
+	char *body = malloc(want);
+	if (!body) {
+		reply(s, "500 Internal Server Error", "Out of memory.");
+		return;
+	}
+	size_t got = (size_t)(have - head_len);
+	if (got > want)
+		got = want;
+	memcpy(body, req + head_len, got);
+	while (got < want) {
+		int n = recv(s, body + got, (int)(want - got), 0);
+		if (n <= 0)
+			break;
+		got += (size_t)n;
+	}
+	if (got < want || save_user_profile(body, want) < 0 ||
+	    mock_core_set_profile(g_core, body, want) < 0) {
+		reply(s, "500 Internal Server Error", "Could not keep it.");
+	} else {
+		char line[96];
+		snprintf(line, sizeof(line), "a profile of %zu bytes uploaded on the page", want);
+		mock_core_log(g_core, line);
+		reply(s, "200 OK", "Profile set.");
+	}
+	free(body);
+}
+
+/* One request to the listener: the page, its answer, the console or a
+ * profile.  Returns 1 or 0 for Approve or Deny, -1 for anything else */
 static int serve(void)
 {
 	WSANETWORKEVENTS ne;
@@ -172,21 +320,31 @@ static int serve(void)
 	WSAEventSelect(s, NULL, 0);
 	ioctlsocket(s, FIONBIO, &off);
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof(ms));
-	char req[1024];
-	int n = recv(s, req, sizeof(req) - 1, 0);
-	int outcome = -1;
-	if (n > 0) {
+	/* the request's head, whole */
+	char req[8192];
+	int n = 0, head_len = 0;
+	while (n < (int)sizeof(req) - 1) {
+		int r = recv(s, req + n, (int)sizeof(req) - 1 - n, 0);
+		if (r <= 0)
+			break;
+		n += r;
 		req[n] = '\0';
-		if (!strncmp(req, "GET / ", 6) && g_signing) {
-			reply(s, "200 OK",
-			      PAGE "<title>Mock sign-in</title>"
-				   "<h1>Mock sign-in</h1><p>uvpn's mock provider asks you to sign in.</p>"
-				   "<p><a href=\"/approve\">Approve</a> &middot; "
-				   "<a href=\"/deny\">Deny</a></p>");
-		} else if (!strncmp(req, "GET / ", 6)) {
-			reply(s, "200 OK", PAGE "<title>Mock controller</title>" CONSOLE);
-		} else if (!strncmp(req, "GET /approve ", 13) && g_signing) {
-			reply(s, "200 OK", PAGE "<title>Signed in</title><p>Signed in.</p>" CONSOLE);
+		char *end = strstr(req, "\r\n\r\n");
+		if (end) {
+			head_len = (int)(end + 4 - req);
+			break;
+		}
+	}
+	int outcome = -1;
+	if (head_len) {
+		if (!strncmp(req, "GET / ", 6)) {
+			page(s, g_signing ? "Mock sign-in" : "Mock controller",
+			     g_signing ? "<h1>Mock sign-in</h1><p>uvpn's mock provider asks you to sign in.</p>"
+				       : "",
+			     g_signing);
+		} else if (!strncmp(req, "GET /approve ", 13) && g_signing &&
+			   mock_core_has_profile(g_core)) {
+			page(s, "Signed in", "<p>Signed in.</p>", 0);
 			mock_core_log(g_core, "approved in the browser");
 			outcome = 1;
 		} else if (!strncmp(req, "GET /deny ", 10) && g_signing) {
@@ -198,6 +356,8 @@ static int serve(void)
 			control(s, "revoked");
 		} else if (!strncmp(req, "GET /expire ", 12)) {
 			control(s, "expired");
+		} else if (!strncmp(req, "POST /profile ", 14)) {
+			upload(s, req, n, head_len);
 		} else {
 			reply(s, "404 Not Found", "");
 		}
@@ -226,7 +386,10 @@ int wmain(int argc, wchar_t **argv)
 		return 1;
 
 	size_t profile_len = 0, flag_len = 0;
-	char *profile = read_beside(L"mock-profile.conf", &profile_len);
+	/* the user's uploaded profile, else the one an administrator put beside it */
+	char *profile = read_user_profile(&profile_len);
+	if (!profile)
+		profile = read_beside(L"mock-profile.conf", &profile_len);
 	char *browser = read_beside(L"mock-signin", &flag_len);
 	struct mock_config cfg = {profile, profile_len, browser ? signin : NULL, NULL, NULL};
 	free(browser);
