@@ -122,17 +122,15 @@ static void copy(char *dst, size_t cap, const char *src)
 
 struct mock_core *mock_core_new(const struct mock_config *cfg, mock_emit_fn emit, void *ctx)
 {
-	if (!cfg || !cfg->profile || !cfg->profile_len || !emit)
+	if (!cfg || !emit)
 		return NULL;
 	struct mock_core *c = calloc(1, sizeof(*c));
 	if (!c)
 		return NULL;
-	c->profile = dup_n(cfg->profile, cfg->profile_len);
-	if (!c->profile) {
+	if (mock_core_set_profile(c, cfg->profile, cfg->profile_len) < 0) {
 		free(c);
 		return NULL;
 	}
-	c->profile_len = cfg->profile_len;
 	c->emit = emit;
 	c->ctx = ctx;
 	c->signin = cfg->signin;
@@ -195,9 +193,29 @@ void mock_core_start(struct mock_core *c)
 	account(c, "signed-out", NULL, NULL); /* where we stand */
 }
 
+int mock_core_set_profile(struct mock_core *c, const char *profile, size_t len)
+{
+	char *p = NULL;
+	if (profile && len && !(p = dup_n(profile, len)))
+		return -1;
+	free(c->profile);
+	c->profile = p;
+	c->profile_len = p ? len : 0;
+	return 0;
+}
+
+int mock_core_has_profile(const struct mock_core *c)
+{
+	return c->profile != NULL;
+}
+
 /* The profile: connect, or replace the tunnel */
 static void tunnel_up(struct mock_core *c)
 {
+	if (!c->profile) {
+		mock_core_log(c, "no profile to connect with: upload one on the sign-in page");
+		return;
+	}
 	struct buf b = op(c, "tunnel-up");
 	buf_add(&b, "\n", 1);
 	buf_add(&b, c->profile, c->profile_len);

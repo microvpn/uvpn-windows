@@ -44,14 +44,14 @@ typedef void (*mock_emit_fn)(void *ctx, const char *msg, size_t len);
 typedef const char *(*mock_signin_fn)(void *ctx, int start);
 
 struct mock_config {
-	const char *profile;  /* the profile tunnel-up hands over; required */
+	const char *profile;  /* the profile tunnel-up hands over, or NULL */
 	size_t profile_len;
 	mock_signin_fn signin; /* NULL: Sign in succeeds at once */
 	const char *user;     /* the account's user and organisation, or NULL */
 	const char *organisation;
 };
 
-/* NULL if out of memory or @cfg has no profile */
+/* NULL if out of memory */
 struct mock_core *mock_core_new(const struct mock_config *cfg, mock_emit_fn emit, void *ctx);
 void mock_core_free(struct mock_core *c);
 
@@ -69,6 +69,10 @@ void mock_core_signed_in(struct mock_core *c, int approved);
 void mock_core_poll(struct mock_core *c, const char *answer);
 /* Whether it polls now: its own tunnel is up */
 int mock_core_polling(const struct mock_core *c);
+/* The profile tunnel-up hands over from now on (a copy; NULL: none).
+ * -1 if out of memory, and the old one stays */
+int mock_core_set_profile(struct mock_core *c, const char *profile, size_t len);
+int mock_core_has_profile(const struct mock_core *c);
 /* A line of its own for the host's log (op=log) */
 void mock_core_log(struct mock_core *c, const char *text);
 
