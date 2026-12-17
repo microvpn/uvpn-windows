@@ -136,8 +136,8 @@ inline proto::Msg call(const proto::Msg &req, DWORD timeout_ms = 2000, DWORD rep
 	if (ov.hEvent)
 		CloseHandle(ov.hEvent);
 	CloseHandle(pipe);
-	if (!ok && e == ERROR_OPERATION_ABORTED)
-		return proto::error("uvpn service did not answer in time");
+	if (!ok && e == ERROR_OPERATION_ABORTED) // there, but busy: "late"
+		return proto::error("uvpn service did not answer in time").set("late", "1");
 	if (!ok)
 		return proto::error("cannot reach uvpn service: " + win_error(e));
 	in.resize(n);
