@@ -41,10 +41,20 @@ DWORD DnsBlock::on(const NET_LUID &luid)
 {
 	off();
 
+	// each step timed: BFE serialises changes, and another's can hold ours
+	ULONGLONG t = GetTickCount64();
+	auto lap = [&](const char *what) {
+		ULONGLONG now = GetTickCount64();
+		timing_ += (timing_.empty() ? "" : ", ") + std::string(what) + " " +
+			   std::to_string(now - t) + " ms";
+		t = now;
+	};
+	timing_.clear();
 	FWPM_SESSION0 session = {};
 	session.flags = FWPM_SESSION_FLAG_DYNAMIC;
 	HANDLE engine;
 	DWORD err = FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine);
+	lap("engine");
 	if (err != ERROR_SUCCESS)
 		return err;
 
@@ -54,6 +64,7 @@ DWORD DnsBlock::on(const NET_LUID &luid)
 	sub.weight = 0xFFFF;
 	err = CoCreateGuid(&sub.subLayerKey) == S_OK ? FwpmSubLayerAdd0(engine, &sub, nullptr)
 						     : ERROR_OUTOFMEMORY;
+	lap("sublayer");
 
 	UINT64 luid64 = luid.Value;
 	FWPM_FILTER_CONDITION0 on_adapter = {};
@@ -87,6 +98,7 @@ DWORD DnsBlock::on(const NET_LUID &luid)
 		if (err == ERROR_SUCCESS)
 			err = add_filter(engine, sub.subLayerKey, *layer, false, &dns,
 					 L"uvpn: block DNS outside the tunnel");
+		lap(layer == layers[0] ? "IPv4 filters" : "IPv6 filters");
 	}
 
 	if (err != ERROR_SUCCESS) {

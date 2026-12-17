@@ -20,6 +20,8 @@
 #include <windows.h>
 #include <ifdef.h>
 
+#include <string>
+
 class DnsBlock {
 public:
 	~DnsBlock() { off(); }
@@ -29,7 +31,11 @@ public:
 	DWORD on(const NET_LUID &luid);
 	void off();
 	bool is_on() const { return engine_ != nullptr; }
+	// How long the last on() took, step by step: "engine N ms, sublayer
+	// N ms, filters N+N+... ms"
+	const std::string &timing() const { return timing_; }
 
 private:
+	std::string timing_;
 	HANDLE engine_ = nullptr;
 };

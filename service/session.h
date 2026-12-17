@@ -30,6 +30,8 @@
 #include "netwatch.h"
 #include "proto.h"
 
+class Helper;
+
 class Session {
 public:
 	// How long uvpn has to stop before it is killed
@@ -104,6 +106,7 @@ private:
 	bool may_locked(const Caller &c) const;
 	uint64_t first_seq() const { return log_.empty() ? next_seq_ : log_.front().seq; }
 	void append_locked(const std::string &line, const std::string &sid = {});
+	void log_steps_locked(const Helper &helper, uint64_t ms);
 	bool auth_pending_locked();
 	void auth_clear_locked();
 	void notice_locked(const proto::Msg &m);
