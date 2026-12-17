@@ -4,7 +4,9 @@
 ; Copyright (C) 2026 OpenVPN Inc.
 ; Author: Lev Stipakov <lev@lestisoftware.fi>
 ;
-;   iscc /DAppVersion=0.1.3 /DBuildDir=..\build installer\uvpn.iss
+;   iscc /DBuildDir=..\build installer\uvpn.iss
+;
+; (/DAppVersion=X.Y.Z to name another version than the build's.)
 ;
 ; (/DSignTool for a signed release: see SignTool below.)
 ;
@@ -12,12 +14,11 @@
 ; `uvpn-service --install`, which installs the driver, creates the adapter
 ; and registers and starts the service; uninstall runs --uninstall.
 
-#ifndef AppVersion
-  #define AppVersion "0.1.3"
-#endif
 #ifndef BuildDir
   #define BuildDir "..\build"
 #endif
+; The product version the executables carry (-Dversion, in BuildDir)
+#include BuildDir + "\version.iss"
 ; The flavour's product, AppId and icon (flavour/flavour.py, in BuildDir)
 #include BuildDir + "\flavour.iss"
 ; The provider to ship and register, if any (-Dprovider, in BuildDir)

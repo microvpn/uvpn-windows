@@ -186,7 +186,9 @@ A build's branding and mode come from a flavour: a folder with a
 `flavour.json` and its logo and icon (uvpn's `docs/GUI-CONTRACT.md`).
 `meson setup build -Dflavour=DIR` takes one; the default is uvpn's own,
 `flavour/uvpn`. The build checks the file and fails on one the rules
-refuse. CI (`.github/workflows/build.yml`)
+refuse. A flavour versioned on its own sets `-Dversion=MAJOR.MINOR.PATCH`
+(each part up to 65535): the GUI, the executables' version resources and
+the installer then carry it in place of `meson.build`'s. CI (`.github/workflows/build.yml`)
 does the same, with vcpkg pinned to `.github/vcpkg-commit`.
 
 ## License

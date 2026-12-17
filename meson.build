@@ -42,11 +42,25 @@ win_args = ['-DUNICODE', '-D_UNICODE', '-D_WIN32_WINNT=0x0A00', '-DWIN32_LEAN_AN
             '-DNOMINMAX', '-D_CRT_SECURE_NO_WARNINGS']
 common_inc = include_directories('common')
 
-# common/version.h, for the executables' version resources (common/version.rc)
-ver = meson.project_version().split('.')
+# The product version: meson.build's, or a flavour's own (-Dversion).
+# common/version.h has it for the GUI and the executables' version
+# resources (common/version.rc), version.iss for the installer; each part
+# a number up to 65535, as a version resource holds it
+version = get_option('version') == '' ? meson.project_version() : get_option('version')
+ver = version.split('.')
+if ver.length() != 3
+  error('version @0@: not MAJOR.MINOR.PATCH'.format(version))
+endif
+foreach v : ver
+  if v == '' or v.strip('0123456789') != '' or v.to_int() > 65535
+    error('version @0@: each part a number up to 65535'.format(version))
+  endif
+endforeach
 configure_file(input : 'common/version.h.in', output : 'version.h',
   configuration : {'MAJOR' : ver[0], 'MINOR' : ver[1], 'PATCH' : ver[2],
-                   'VERSION' : meson.project_version()})
+                   'VERSION' : version})
+configure_file(input : 'installer/version.iss.in', output : 'version.iss',
+  configuration : {'VERSION' : version})
 winmod = import('windows')
 rc_inc = [common_inc, include_directories('.')]
 service_res = winmod.compile_resources('service/uvpn-service.rc',
