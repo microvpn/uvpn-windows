@@ -516,8 +516,8 @@ void Session::peer_locked(const Msg &m)
 	p->dns = m.get("dns");
 	p->domains = m.get("domains");
 	p->routes = m.get("routes");
-	// uvpn always plans the next attempt: retry=0 means it is due now, or
-	// its name lookup runs
+	// uvpn always plans the next attempt: retry=0 means it is due now (a
+	// peer whose name lookup runs is connecting)
 	bool has_retry = state == "down" && !m.get("retry").empty();
 	unsigned long retry = strtoul(m.get("retry").c_str(), nullptr, 10);
 	p->retry_at = has_retry ? GetTickCount64() + retry * 1000ULL : 0;
