@@ -810,9 +810,9 @@ DWORD NetConfig::dns_block(bool add)
 	}
 	if (DWORD err = wfp_.on(luid_)) {
 		log_("uvpn-service: failed: blocking DNS outside the tunnel: " +
-		     util::win_error(err));
+		     util::win_error(err) + " (" + wfp_.timing() + ")");
 		return err;
 	}
-	log_("uvpn-service: DNS outside the tunnel blocked");
+	log_("uvpn-service: DNS outside the tunnel blocked (" + wfp_.timing() + ")");
 	return NO_ERROR;
 }

@@ -217,9 +217,22 @@ struct Apply {
 	DWORD err = NO_ERROR;
 	std::string what;
 
+	std::vector<std::string> *steps; // what changed, for the log
+	ULONGLONG t = GetTickCount64();
+
 	static Apply &of(void *ctx) { return *static_cast<Apply *>(ctx); }
-	int done(DWORD e, const std::string &w)
+	// @t restarted: the next step's time
+	Apply &at()
 	{
+		t = GetTickCount64();
+		return *this;
+	}
+	int done(DWORD e, const std::string &w, netset_op op)
+	{
+		ULONGLONG ms = GetTickCount64() - t;
+		steps->push_back((op == NETSET_REMOVE ? "-" : "+") + w +
+				 (ms >= 100 ? " (" + std::to_string(ms) + " ms)" : "") +
+				 (e == NO_ERROR ? "" : " failed"));
 		if (e == NO_ERROR)
 			return 0;
 		if (err == NO_ERROR) {
@@ -232,39 +245,39 @@ struct Apply {
 
 const netset_ops APPLY_OPS = {
 	[](void *ctx, netset_op op, const netset_addr *a) {
-		Apply &x = Apply::of(ctx);
+		Apply &x = Apply::of(ctx).at();
 		return x.done(x.net.addr(op != NETSET_REMOVE, sockaddr(a->ip), a->prefix),
-			      "address " + ip_str(a->ip));
+			      "address " + ip_str(a->ip), op);
 	},
 	[](void *ctx, netset_op op, const netset_ip *a) {
-		Apply &x = Apply::of(ctx);
-		return x.done(x.net.bypass(op != NETSET_REMOVE, sockaddr(*a)), "bypass " + ip_str(*a));
+		Apply &x = Apply::of(ctx).at();
+		return x.done(x.net.bypass(op != NETSET_REMOVE, sockaddr(*a)), "bypass " + ip_str(*a), op);
 	},
 	[](void *ctx, netset_op op, const netset_route *r) {
-		Apply &x = Apply::of(ctx);
+		Apply &x = Apply::of(ctx).at();
 		SOCKADDR_INET gw = sockaddr(r->gw);
 		return x.done(x.net.route(op != NETSET_REMOVE, sockaddr(r->dst), r->prefix,
 					  r->gw.fam ? &gw : nullptr),
-			      "route " + ip_str(r->dst) + "/" + std::to_string(r->prefix));
+			      "route " + ip_str(r->dst) + "/" + std::to_string(r->prefix), op);
 	},
 	[](void *ctx, netset_op op, const netset_redirect *r) {
-		Apply &x = Apply::of(ctx);
+		Apply &x = Apply::of(ctx).at();
 		SOCKADDR_INET gw = sockaddr(r->gw);
 		return x.done(x.net.redirect(op != NETSET_REMOVE, r->fam == AF_INET6, r->gw.fam ? &gw : nullptr),
-			      "redirect");
+			      "redirect", op);
 	},
 	[](void *ctx, netset_op op, const netset_dns *d) {
-		Apply &x = Apply::of(ctx);
+		Apply &x = Apply::of(ctx).at();
 		std::vector<std::string> servers, domains;
 		for (int i = 0; i < d->nservers; i++)
 			servers.push_back(ip_str(d->servers[i]));
 		for (int i = 0; i < d->ndomains; i++)
 			domains.push_back(d->domains[i]);
-		return x.done(x.net.dns(op != NETSET_REMOVE, servers, domains), "DNS");
+		return x.done(x.net.dns(op != NETSET_REMOVE, servers, domains), "DNS", op);
 	},
 	[](void *ctx, netset_op op) {
-		Apply &x = Apply::of(ctx);
-		return x.done(x.net.dns_block(op != NETSET_REMOVE), "DNS block");
+		Apply &x = Apply::of(ctx).at();
+		return x.done(x.net.dns_block(op != NETSET_REMOVE), "DNS block", op);
 	},
 };
 
@@ -304,9 +317,14 @@ int Helper::net_set(const Msg &req)
 
 int Helper::apply(const netset &want)
 {
+	steps_.clear();
 	Apply x{net_};
+	x.steps = &steps_;
 	int n = netset_apply(in_force_.get(), &want, &APPLY_OPS, &x);
+	ULONGLONG t = GetTickCount64();
 	net_.settle();
+	if (GetTickCount64() - t >= 100)
+		steps_.push_back("settled (" + std::to_string(GetTickCount64() - t) + " ms)");
 	if (n < 0)
 		throw Fail{"EIO", (x.err ? x.what + ": " + util::win_error(x.err)
 					 : std::string("no room")) +

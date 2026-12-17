@@ -607,6 +607,25 @@ void Session::end_locked()
 	ended_seq_ = next_seq_;
 }
 
+// What a net-set changed, on one line, and how long it took: uvpn waits
+// only so long for the answer (10 s)
+void Session::log_steps_locked(const Helper &helper, uint64_t ms)
+{
+	const auto &steps = helper.steps();
+	if (steps.empty() && ms < 1000)
+		return;
+	std::string line = "uvpn-service: network settings";
+	size_t shown = 0;
+	for (auto &s : steps) {
+		if (shown == 12) {
+			line += " and " + std::to_string(steps.size() - shown) + " more";
+			break;
+		}
+		line += (shown++ ? ", " : ": ") + s;
+	}
+	append_locked(line + " in " + std::to_string(ms) + " ms");
+}
+
 // Serve uvpn's requests until the channel closes
 void Session::channel(HANDLE chan, uint64_t epoch)
 {
@@ -625,7 +644,10 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 		if (epoch_ != epoch)
 			break;
 		Msg req = Msg::decode(std::string(buf.data(), n));
+		ULONGLONG t0 = GetTickCount64();
 		Msg reply = helper.handle(req);
+		if (req.get("op") == "net-set")
+			log_steps_locked(helper, GetTickCount64() - t0);
 		if (reply.get("status") != "ok" && ++refused_ <= MAX_REFUSALS_LOGGED)
 			append_locked("uvpn-service: refused " + req.get("op").substr(0, 32) + ": " +
 				      reply.get("message").substr(0, 200) +
@@ -639,8 +661,11 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 	HANDLE proc = nullptr;
 	{
 		std::lock_guard<std::mutex> l(mu_);
-		if (epoch_ == epoch)
+		if (epoch_ == epoch) {
+			ULONGLONG t0 = GetTickCount64();
 			helper.clear(); // what net-set put in force
+			log_steps_locked(helper, GetTickCount64() - t0);
+		}
 		if (uvpn_.chan == chan)
 			uvpn_.chan = nullptr; // no more sends; the handle is ours to close
 		if (epoch_ == epoch)

@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "netops.h"
 #include "proto.h"
@@ -35,6 +36,9 @@ public:
 
 	// The channel closed: nothing of the set stays in force
 	void clear();
+	// What the last net-set or clear() changed, one item a change: "+route
+	// 10.0.0.0/8", "-address ...", with its time when it was slow
+	const std::vector<std::string> &steps() const { return steps_; }
 
 private:
 	int net_set(const proto::Msg &req);
@@ -44,4 +48,5 @@ private:
 	Notice notice_;
 	bool hello_ = false;
 	std::unique_ptr<netset> in_force_; // what net-set put in force
+	std::vector<std::string> steps_;    // what the last apply changed
 };
