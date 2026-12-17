@@ -24,6 +24,7 @@ static uint32_t rnd(void)
 
 static const char *const parts[] = {
 	"op=tunnel-up\n", "op=account-set\n", "op=account-set\n", "op=bogus\n",
+	"op=tunnel-down\n", "reason=suspended\n", "reason=user\n",
 	"id=7\n", "error=revoked\n", "state=removing\n", "state=signed-in\n",
 	"state=signed-out\n", "state=removing\n", "enrolled=1\n", "error=network\n",
 	"user=ann\n", "organisation=Example\n", "message=no\troute\n",

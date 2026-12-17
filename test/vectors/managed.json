@@ -182,27 +182,53 @@
    ]
   },
   {
-   "name": "signed out by the controller: session ended",
+   "name": "stopped by the controller, still signed in: paused",
    "steps": [
     {
      "status": {
       "managed": "1",
       "state": "disconnected",
-      "account": "signed-out",
+      "account": "signed-in",
       "account-enrolled": "1",
-      "account-error": "expired",
-      "account-text": "The session expired.",
-      "tunnel-reason": "signed-out",
+      "tunnel-reason": "suspended",
+      "tunnel-text": "An administrator paused this account.",
       "tunnel-owner": "none"
      },
      "expect": {
-      "screen": "signed-out",
+      "screen": "ready",
       "buttons": [
-       "sign_in",
+       "connect",
+       "sign_out",
        "remove_device"
       ],
-      "line": "error.expired",
-      "under": "The session expired."
+      "line": "reason.suspended",
+      "under": "An administrator paused this account."
+     }
+    }
+   ]
+  },
+  {
+   "name": "stopped by the controller, still signed in: a reason the flavour does not name",
+   "steps": [
+    {
+     "status": {
+      "managed": "1",
+      "state": "disconnected",
+      "account": "signed-in",
+      "account-enrolled": "1",
+      "tunnel-reason": "quota",
+      "tunnel-text": "This month's data is used up.",
+      "tunnel-owner": "none"
+     },
+     "expect": {
+      "screen": "ready",
+      "buttons": [
+       "connect",
+       "sign_out",
+       "remove_device"
+      ],
+      "line": "error.generic",
+      "under": "This month's data is used up."
      }
     }
    ]

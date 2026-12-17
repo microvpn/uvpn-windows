@@ -144,9 +144,29 @@ static void test_tunnel(void)
 	CHECK(has(status(&h, t), "tunnel-reason=error\ntunnel-text=a bad profile\n"));
 	ph_tunnel_up(&h);
 	CHECK(!has(status(&h, t), "tunnel-reason"));
-	/* tunnel-down is no more: signing out is how a provider stops it */
-	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=user\n", &UP, t), "ENOTSUP") &&
+	/* tunnel-down: stopped, signed in still, why shown, and no hold */
+	CHECK(!strcmp(req(&h, "op=account-set\nstate=signed-in\n", &UP, t), "") &&
 	      g_r.action == PH_NONE);
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=suspended\nmessage=Paused\tby IT\n", &UP, t), "") &&
+	      g_r.action == PH_STOP);
+	CHECK(has(status(&h, t), "account=signed-in\n") &&
+	      has(g_status, "tunnel-reason=suspended\ntunnel-text=Paused by IT\n"));
+	CHECK(!strcmp(req(&h, TUNNEL, &DOWN, t), "") && g_r.action == PH_START);
+	/* a start not made yet goes too; with no tunnel, only the reason */
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=posture\n", &STARTING, t), "") &&
+	      g_r.action == PH_STOP);
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=suspended\n", &DOWN, t), "") &&
+	      g_r.action == PH_NONE && has(status(&h, t), "tunnel-reason=suspended\n") &&
+	      !has(g_status, "tunnel-text"));
+	/* never anyone else's; the host's own reasons and no code refused */
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=suspended\n", &OTHER, t), "EBUSY") &&
+	      g_r.action == PH_NONE);
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=user\n", &UP, t), "EINVAL") &&
+	      g_r.action == PH_NONE);
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=signed-out\n", &UP, t), "EINVAL"));
+	CHECK(!strcmp(req(&h, "op=tunnel-down\n", &UP, t), "EINVAL"));
+	CHECK(!strcmp(req(&h, "op=tunnel-down\nreason=Bad\n", &UP, t), "EINVAL"));
+	ph_tunnel_up(&h);
 	CHECK(!strcmp(req(&h, "op=account-set\nstate=signed-out\nerror=revoked\n", &UP, t), "") &&
 	      g_r.action == PH_STOP);
 	CHECK(has(status(&h, t), "account-error=revoked\n") &&
