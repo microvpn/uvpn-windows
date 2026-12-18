@@ -8,6 +8,7 @@
 #include <userenv.h>
 #include <wtsapi32.h>
 
+#include <memory>
 #include <vector>
 
 #include "launch.h"
@@ -72,18 +73,35 @@ std::string summary(const std::string &msg)
 	return line;
 }
 
+// A phost output with its buffer: phost writes into the caller's, of
+// PH_MSG_MAX for a reply or an event.  Not copied: o points into b
+template <size_t N = PH_MSG_MAX> struct Out {
+	char b[N];
+	struct ph_out o;
+	Out() { ph_out_init(&o, b, N); }
+	Out(const Out &) = delete;
+	Out &operator=(const Out &) = delete;
+};
+
+// What @o holds, "" if it did not fit (a bug: phost's outputs are
+// bounded); @o is left empty, for the next
 std::string text(struct ph_out &o)
 {
-	std::string s = o.p && !o.failed ? std::string(o.p, o.len) : std::string();
-	ph_out_free(&o);
+	std::string s = !o.failed ? std::string(o.p, o.len) : std::string();
+	ph_out_init(&o, o.p, o.cap);
 	return s;
 }
 
-// a press's refusal, for the GUI; "" if none
-std::string refusal(const struct ph_out &o)
+std::string text(const struct ph_msg &m)
 {
-	Msg m = Msg::decode(o.p && !o.failed ? std::string(o.p, o.len) : std::string());
-	return m.get("status") == "error" ? m.get("message") : std::string();
+	return !m.failed ? std::string(m.p, m.len) : std::string();
+}
+
+// a press's refusal, for the GUI; "" if none
+std::string refusal(const struct ph_msg &m)
+{
+	Msg r = Msg::decode(text(m));
+	return r.get("status") == "error" ? r.get("message") : std::string();
 }
 
 void next_backoff(uint64_t &backoff, uint64_t ran_ms)
@@ -288,9 +306,9 @@ void Providers::launch_locked(const P &p)
 // @p is no longer current: told, then gone.  Without mu_
 void Providers::stop(const P &p)
 {
-	struct ph_out ev = {};
-	ph_event_shutdown(&ev);
-	send(p, text(ev));
+	Out<> ev;
+	ph_event_shutdown(&ev.o);
+	send(p, text(ev.o));
 	HANDLE proc, job;
 	{
 		std::lock_guard<std::mutex> l(mu_);
@@ -423,7 +441,6 @@ std::string Providers::handle_locked(const P &p, const std::string &msg, const c
 	} else if (r.action == PH_READ_DISK) {
 		read_disk_locked(p, r.read);
 	}
-	ph_out_free(&r.event);
 	return reply;
 }
 
@@ -442,18 +459,16 @@ void Providers::read_disk_locked(const P &p, uint32_t read)
 							   " conversion=" + std::to_string(x.conversion)
 						 : " " + x.error);
 		}
-		struct ph_out o = {};
+		auto o = std::make_unique<Out<PH_READ_MAX>>(); // 24 KiB, off the stack
 		{
 			std::lock_guard<std::mutex> l(mu_);
 			ph_read_done(&p->host, read, d.err.empty() ? nullptr : d.err.c_str(),
-				     v.data(), v.size(), &o);
+				     v.data(), v.size(), &o->o);
 		}
-		if (!o.len || o.failed) {
-			ph_out_free(&o); // dropped, or out of memory: phost answers ETIMEDOUT
-			return;
-		}
+		if (!o->o.len || o->o.failed)
+			return; // dropped: phost answered itself, or a newer read is under way
 		note(p, "disk encryption:" + (said.empty() ? std::string(" no volumes") : said));
-		send(p, text(o));
+		send(p, text(o->o));
 	});
 }
 
@@ -509,10 +524,10 @@ void Providers::work()
 		p->starting = false;
 		if (why.empty())
 			continue;
-		struct ph_out o = {};
+		Out<> o;
 		struct ph_tunnel t = tunnel_locked(p);
-		ph_tunnel_failed(&p->host, &t, why.c_str(), &o);
-		std::string ev = text(o);
+		ph_tunnel_failed(&p->host, &t, why.c_str(), &o.o);
+		std::string ev = text(o.o);
 		l.unlock();
 		send(p, ev);
 		l.lock();
@@ -556,22 +571,19 @@ void Providers::watch()
 		{
 			std::lock_guard<std::mutex> l(mu_);
 			// a sign-in that timed out: the provider stops it
-			struct ph_out o = {}, late = {};
-			ph_tick(&p->host, GetTickCount64(), &o, &late);
-			if (o.len) {
+			Out<> o, late;
+			ph_tick(&p->host, GetTickCount64(), &o.o, &late.o);
+			if (o.o.len) {
 				note(p, "no word from it on the sign-in in " +
 						std::to_string(PH_BUSY_MS / 60000) +
 						" minutes: signed out (timeout)");
-				events.push_back(text(o));
+				events.push_back(text(o.o));
 			}
-			// a read with no answer: ETIMEDOUT (phost tries again if
-			// it could not write it)
-			if (late.len && !late.failed) {
+			// a read with no answer: ETIMEDOUT
+			if (late.o.len && !late.o.failed) {
 				note(p, "disk encryption: no answer in " +
 						std::to_string(PH_READ_MS / 1000) + " s (ETIMEDOUT)");
-				events.push_back(text(late));
-			} else {
-				ph_out_free(&late);
+				events.push_back(text(late.o));
 			}
 			// a start under way is not the provider's to see: the
 			// worker tells a failure, and the next tick the outcome
@@ -587,11 +599,11 @@ void Providers::watch()
 				// its tunnel ended by itself: the GUI says why
 				if (st.died && st.died == self_epoch_ && t.owner == PH_NOBODY) {
 					self_epoch_ = 0;
-					ph_tunnel_failed(&p->host, &t, st.died_why.c_str(), &o);
+					ph_tunnel_failed(&p->host, &t, st.died_why.c_str(), &o.o);
 				} else {
-					ph_event_tunnel(&t, &o);
+					ph_event_tunnel(&t, &o.o);
 				}
-				events.push_back(text(o));
+				events.push_back(text(o.o));
 			}
 		}
 		for (auto &e : events)
@@ -622,9 +634,9 @@ void Providers::status(const Caller &c, Msg &m)
 		m.set("managed", "other"); // set up, for the console's user
 		return;
 	}
-	struct ph_out o = {};
-	ph_status(&current_->host, GetTickCount64(), &o);
-	for (auto &f : Msg::decode(text(o)).fields)
+	Out<PH_STATUS_MAX> o;
+	ph_status(&current_->host, GetTickCount64(), &o.o);
+	for (auto &f : Msg::decode(text(o.o)).fields)
 		m.fields.push_back(f);
 	// the user's own tunnel, managed or connected by hand, is theirs
 	Session::Tunnel t = session_.tunnel();
@@ -653,7 +665,6 @@ Msg Providers::press(const std::string &action, const Caller &c)
 			cancel_locked(p);
 		why = refusal(r.text);
 		ev = text(r.event);
-		ph_reply_free(&r);
 	}
 	if (!ev.empty())
 		send(p, ev);
@@ -687,7 +698,6 @@ Msg Providers::disconnect(const Caller &c)
 		ph_press(&p->host, "disconnect", &t, GetTickCount64(), &pr);
 		cancel_locked(p);
 		ev = text(pr.event);
-		ph_reply_free(&pr);
 	}
 	if (!ev.empty())
 		send(p, ev);
