@@ -71,7 +71,8 @@ public:
 	// managed mode (uvpn's docs/GUI-CONTRACT.md, section 1), cleaned; all
 	// empty when the service is not reached or has no provider for us
 	bool managed = false;       // managed=1: the provider is ours
-	bool managed_other = false; // managed=other: the console user's
+	bool managed_other = false; // managed=other: another user's
+	bool managed_unavailable = false; // managed=unavailable: nobody's, none signed in where it runs
 	std::string account, account_user, account_org, account_error, account_text;
 	bool enrolled = false;
 	std::string tunnel_owner, tunnel_reason, tunnel_text;

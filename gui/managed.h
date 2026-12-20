@@ -20,6 +20,7 @@ namespace managed {
 enum class Screen {
 	unreachable,
 	not_set_up,
+	unavailable,
 	other_user,
 	disconnecting,
 	connected,

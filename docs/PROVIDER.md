@@ -2,7 +2,8 @@
 
 A **provider** is a program that talks to an organisation's controller
 and turns its state into a uvpn profile. In managed mode uvpn-service
-runs it for the user at the console; the provider never talks to uvpn,
+runs it for one user, at the console or over Remote Desktop; the
+provider never talks to uvpn,
 only to the service. The service checks the profile, runs uvpn with it
 and applies the network settings. The GUI shows the account and the
 managed tunnel as uvpn's `docs/GUI-CONTRACT.md` says.
@@ -27,7 +28,7 @@ where a profile is uploaded and the sign-in approved.
   the program in `provider\` and registers it. The service starts
   nothing else, and never takes a program, a path or a command from the
   provider.
-- The service starts it for the user at the console, on their desktop,
+- The service starts it for one user, on their session's desktop,
   with their unprivileged token, in a job, as
   `provider.exe --helper HANDLE`: the handle is its end of a
   message-mode pipe, inherited and private to it, and overlapped, so that
@@ -36,9 +37,17 @@ where a profile is uploaded and the sign-in approved.
   most 60 s); its tunnel keeps running meanwhile. Started again, it is
   told where the tunnel stands. One that stops reading for 2 s is sent
   nothing more.
-- When another user takes the console, the service stops the managed
-  tunnel and then the provider: `ev=shutdown`, and the job terminated
-  after 5 s. Then it starts the new user's.
+- Which user (`service/seat.h`): there is one tunnel, so one provider.
+  Its user keeps it while their session is active (locked counts), and
+  while it is disconnected (Remote Desktop closed without signing out,
+  or the console switched to another user) as long as nobody else is
+  active. Otherwise it goes to the console's user if one is signed in
+  and active there, else to the active session signed in earliest.
+  Every other user's GUI shows `managed=other`; with nobody to run it
+  for, `managed=unavailable`.
+- When it goes to another user, the service stops the managed tunnel
+  and then the provider: `ev=shutdown`, and the job terminated after
+  5 s. Then it starts the new user's.
 - Until the provider sends anything after it started, the GUI shows
   the account as `starting` and its buttons do nothing.
 - It keeps its own secrets (DPAPI, for its user); the service holds
@@ -54,5 +63,5 @@ the user's presses and refusals. The lines since the last tunnel ended
 are kept at the start of the next tunnel's log, so that its sign-in and
 its start read as one.
 
-`service/provider.cpp` is the process, the pipe and the console;
+`service/provider.cpp` is the process, the pipe and the user's session;
 `service/provider.h` says how it uses phost.

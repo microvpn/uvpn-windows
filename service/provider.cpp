@@ -13,6 +13,7 @@
 
 #include "launch.h"
 #include "profiles.h"
+#include "seat.h"
 #include "util.h"
 
 using proto::Msg;
@@ -48,19 +49,6 @@ std::string token_sid(HANDLE tok)
 		sid = s;
 		LocalFree(s);
 	}
-	return sid;
-}
-
-// The console's Windows session and its user's SID; "" if nobody is
-// signed in there (the sign-in screen)
-std::string console_user(DWORD *session)
-{
-	*session = WTSGetActiveConsoleSessionId();
-	HANDLE tok = nullptr;
-	if (*session == 0xFFFFFFFF || !WTSQueryUserToken(*session, &tok))
-		return {};
-	std::string sid = token_sid(tok);
-	CloseHandle(tok);
 	return sid;
 }
 
@@ -128,7 +116,7 @@ void Providers::start()
 	if (program_.empty())
 		return; // vanilla: nothing to start, nothing to watch
 	quit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	change_ = CreateEventW(nullptr, FALSE, TRUE, nullptr); // set: look at the console now
+	change_ = CreateEventW(nullptr, FALSE, TRUE, nullptr); // set: look at the sessions now
 	watcher_ = std::thread(&Providers::watch, this);
 	worker_ = std::thread(&Providers::work, this);
 }
@@ -163,12 +151,26 @@ void Providers::shutdown()
 		stop(p);
 }
 
-// The console has a new user, or none: the old one's provider goes, with
-// its tunnel; the new one's starts
-void Providers::follow_console()
+// The provider's session (seat.h) has changed: the old one's provider
+// goes, with its tunnel; the new one's starts
+void Providers::follow_users()
 {
-	DWORD id = 0;
-	std::string sid = console_user(&id);
+	DWORD keep = 0;
+	std::string keep_sid;
+	{
+		std::lock_guard<std::mutex> l(mu_); // only this thread changes it
+		if (current_)
+			keep = current_->session, keep_sid = current_->sid;
+	}
+	// could not look: nothing changes on that account, for 5 s at most
+	// (then it was a session's logoff that hangs, and it is let go)
+	std::vector<Seat> all;
+	if (!seats(&all, keep) && ++unread_ < 10)
+		return;
+	unread_ = 0;
+	const Seat *s = pick(all, WTSGetActiveConsoleSessionId(), keep, keep_sid);
+	DWORD id = s ? s->id : 0;
+	std::string sid = s ? s->sid : std::string();
 	P old;
 	{
 		std::lock_guard<std::mutex> l(mu_);
@@ -193,7 +195,7 @@ void Providers::follow_console()
 		std::thread(&Providers::stop, this, old).detach();
 }
 
-// With the console user's own token, on their desktop, in a job of its
+// With the user's own token, on their session's desktop, in a job of its
 // own; it inherits its end of the channel and nothing else
 void Providers::launch_locked(const P &p)
 {
@@ -211,7 +213,7 @@ void Providers::launch_locked(const P &p)
 	p->restart_at = 0;
 	HANDLE tok = nullptr;
 	if (!WTSQueryUserToken(p->session, &tok)) {
-		failed(""); // signed out meanwhile: follow_console() sees
+		failed(""); // signed out meanwhile: follow_users() sees
 		return;
 	}
 	// the session's user, still: an id is not a person
@@ -534,13 +536,13 @@ void Providers::work()
 	}
 }
 
-// The console's user, the provider's restarts and kills, the tunnel's changes
+// Whose provider runs, its restarts and kills, the tunnel's changes
 void Providers::watch()
 {
 	HANDLE ev[] = {quit_, change_};
 	while (WaitForMultipleObjects(2, ev, FALSE, 500) != WAIT_OBJECT_0) {
 		// every tick, not only on a notice: one may come before we listen
-		follow_console();
+		follow_users();
 		P p;
 		{
 			std::lock_guard<std::mutex> l(mu_);
@@ -631,7 +633,9 @@ void Providers::status(const Caller &c, Msg &m)
 		return; // vanilla
 	std::lock_guard<std::mutex> l(mu_);
 	if (!mine_locked(c)) {
-		m.set("managed", "other"); // set up, for the console's user
+		// set up, for another user; or for nobody, as none is signed in
+		// where it could run (seat.h)
+		m.set("managed", current_ ? "other" : "unavailable");
 		return;
 	}
 	Out<PH_STATUS_MAX> o;
@@ -653,7 +657,8 @@ Msg Providers::press(const std::string &action, const Caller &c)
 		std::lock_guard<std::mutex> l(mu_);
 		if (program_.empty() || !mine_locked(c))
 			return proto::error(program_.empty() ? "no provider is set up"
-							     : "the user at the console has this VPN");
+					    : current_	   ? "another user has this VPN"
+							   : "this VPN is not available in this session");
 		p = current_;
 		struct ph_tunnel t = tunnel_locked(p);
 		struct ph_reply r;
