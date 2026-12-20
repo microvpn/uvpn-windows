@@ -223,6 +223,10 @@ std::string check_profile(const std::string &text)
 		    opt == "tls-crypt-v2")
 			return "'" + opt + "' must be inline, as <" + opt + ">...</" + opt +
 			       ">" + where;
+		// a filter DLL: uvpn refuses it on Windows (and would refuse
+		// it from the helper as a file anyway); said here, at import
+		if (opt == "wire-plugin")
+			return "'wire-plugin' is not supported on Windows" + where;
 		if (opt == "auth-user-pass" && !arg.empty())
 			return "'auth-user-pass FILE' is not supported: put the username "
 			       "and password inline in an <auth-user-pass> block" +

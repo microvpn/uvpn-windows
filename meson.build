@@ -117,7 +117,10 @@ test('service', executable('uvpn-service-test',
   'test/service_test.cpp', 'service/helper.cpp', 'service/profiles.cpp',
   'service/wayout.cpp', 'service/netwatch.cpp', 'service/disk.cpp',
   include_directories : [common_inc, include_directories('service')],
-  cpp_args            : win_args,
+  # uvpn's own list of options that name a file, which check_profile()
+  # must refuse too
+  cpp_args            : win_args + ['-DUVPN_CONFIG_C="' + (meson.current_source_dir() /
+                                    'subprojects/uvpn/src/config.c').replace('\\', '/') + '"'],
   dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
                          cpp.find_library('shell32'), cpp.find_library('ws2_32'),
                          cpp.find_library('iphlpapi'), cpp.find_library('oleaut32'),

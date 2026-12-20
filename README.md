@@ -87,9 +87,10 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   administrators only (uvpn itself cannot open them). A profile must carry
   its key material inline: options
   that make uvpn read a file (`ca`/`cert`/`key`/`tls-crypt`/`tls-crypt-v2
-  FILE`, `auth-user-pass FILE`, `config`) and the ones the service sets
-  (`helper`, `config-handle`, `dco-handle`) are refused; `dev tun` is
-  accepted, as uvpn runs on the service's adapter anyway, `dev tap` is not.
+  FILE`, `auth-user-pass FILE`, `config`, `wire-plugin`) and the ones the
+  service sets (`helper`, `config-handle`, `dco-handle`) are refused;
+  `dev tun` is accepted, as uvpn runs on the service's adapter anyway,
+  `dev tap` is not.
   uvpn's TLS key exchange is post-quantum (ML-KEM) only by default: for a
   server without ML-KEM, put `tls-groups X25519` in its settings, or the
   handshake times out. A server without a `tls-crypt` or `tls-crypt-v2` key
