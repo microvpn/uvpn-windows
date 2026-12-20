@@ -14,6 +14,8 @@
 
 #include <atomic>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
@@ -394,6 +396,25 @@ void test_valid_name()
 	CHECK(!valid_name(std::string("a\0b", 3)));
 }
 
+// The options uvpn's names_file() (subprojects/uvpn/src/config.c) names:
+// each strcmp(opt, "...") in its body
+std::vector<std::string> uvpn_file_options()
+{
+	std::ifstream f(UVPN_CONFIG_C);
+	std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	size_t b = src.find("static bool names_file(");
+	size_t e = b == std::string::npos ? b : src.find("\n}", b);
+	std::vector<std::string> names;
+	if (e == std::string::npos)
+		return names;
+	const std::string body = src.substr(b, e - b), key = "strcmp(opt, \"";
+	for (size_t p = body.find(key); p != std::string::npos; p = body.find(key, p)) {
+		p += key.size();
+		names.push_back(body.substr(p, body.find('"', p) - p));
+	}
+	return names;
+}
+
 void test_check_profile()
 {
 	const std::string ok = "client\nremote vpn.example 1194\ndev tun\n"
@@ -408,7 +429,8 @@ void test_check_profile()
 	for (const char *o : {"config x", "--config x", "CONFIG x", "  config x  ", "service x",
 			      "tun-fd 3", "helper 5", "config-handle 5", "dco-handle 5", "ca ca.pem",
 			      "cert c.pem", "key k.pem", "tls-crypt t.key", "tls-crypt-v2 t.key",
-			      "auth-user-pass creds.txt", "dev tap", "dev-type tap"})
+			      "auth-user-pass creds.txt", "dev tap", "dev-type tap",
+			      "wire-plugin xor.dll", "<pull>\nwire-plugin xor.dll\n</pull>"})
 		CHECK(refused(std::string("client\n") + o + "\n"));
 	// options in <peer>, <pull> and <connection> blocks count too
 	CHECK(refused("<peer>\nconfig x\n</peer>\n"));
@@ -434,6 +456,13 @@ void test_check_profile()
 	CHECK(refused("con\rfig x\n"));
 	CHECK(refused("<ca>\r\n</ca>\r\nconfig x\r\n"));
 	CHECK(refused("<ca>\n</c\ra>\nconfig x\n"));
+
+	// every option uvpn's names_file() lists, refused here too: a new one
+	// there fails this until it is added to check_profile()
+	std::vector<std::string> named = uvpn_file_options();
+	CHECK(named.size() >= 6); // the list was found where it was
+	for (const auto &o : named)
+		CHECK(refused("client\n" + o + " some.file\n"));
 
 	CHECK(refused(std::string("client\n\0config x\n", 18)));
 	CHECK(refused(std::string(MAX_PROFILE + 1, '#')));
