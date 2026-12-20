@@ -28,6 +28,12 @@ namespace {
 // and write but not create instances.
 constexpr wchar_t SDDL_PIPE[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019b;;;IU)";
 
+// Instances at once, each served on a thread of its own for up to 10 s (a
+// log with wait); a GUI uses two or three.  Windows refuses more (a client
+// sees the pipe busy), so that a user opening connections in a loop cannot
+// run the service, which is LocalSystem, out of threads.
+constexpr DWORD MAX_CLIENTS = 64;
+
 Msg add_profile(const Msg &req)
 {
 	std::string name = req.get("name");
@@ -156,6 +162,11 @@ void serve_client(HANDLE pipe, Session &session, Providers &providers)
 bool serve(HANDLE quit, Session &session, Providers &providers)
 {
 	Sd sd(SDDL_PIPE);
+	if (!sd.valid()) {
+		fprintf(stderr, "uvpn-service: the pipe's security descriptor: %s\n",
+			util::win_error(GetLastError()).c_str());
+		return false;
+	}
 	bool first = true;
 	OVERLAPPED ov = {};
 	ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -166,11 +177,13 @@ bool serve(HANDLE quit, Session &session, Providers &providers)
 				(first ? FILE_FLAG_FIRST_PIPE_INSTANCE : 0),
 			PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
 				PIPE_REJECT_REMOTE_CLIENTS,
-			PIPE_UNLIMITED_INSTANCES, (DWORD)proto::MAX_MSG, (DWORD)proto::MAX_MSG, 0,
+			MAX_CLIENTS, (DWORD)proto::MAX_MSG, (DWORD)proto::MAX_MSG, 0,
 			&sd.sa);
 		if (pipe == INVALID_HANDLE_VALUE) {
-			fprintf(stderr, "uvpn-service: cannot create %ls: %s\n", proto::PIPE_NAME,
-				util::win_error(GetLastError()).c_str());
+			// ERROR_PIPE_BUSY: MAX_CLIENTS served; one more when one ends
+			if (GetLastError() != ERROR_PIPE_BUSY)
+				fprintf(stderr, "uvpn-service: cannot create %ls: %s\n",
+					proto::PIPE_NAME, util::win_error(GetLastError()).c_str());
 			if (first) {
 				CloseHandle(ov.hEvent);
 				return false;
