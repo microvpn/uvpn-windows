@@ -117,6 +117,71 @@ Filename: "{app}\uvpn-service.exe"; Parameters: "--uninstall"; \
 var
   GuiWasRunning: Boolean;
 
+// Every flavour registers the same service, uvpn, and shares its registry
+// key, data folder and adapter.  Installed beside another flavour, it
+// would take that one's service over, and an uninstall of either would
+// break the other.  So one flavour at a time: the service, if there is one,
+// must be our own earlier install's (an upgrade), or a leftover whose
+// program is gone.
+const
+  OurUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#StringChange(FlavourAppId, "{{", "{")}_is1';
+
+function SameDir(A, B: String): Boolean;
+begin
+  Result := CompareText(RemoveBackslashUnlessRoot(A), RemoveBackslashUnlessRoot(B)) = 0;
+end;
+
+// The installed product whose folder is @Dir, by its name; '' if none
+function ProductIn(Dir: String): String;
+var
+  Keys: TArrayOfString;
+  I: Integer;
+  Loc, Name: String;
+begin
+  Result := '';
+  if not RegGetSubkeyNames(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall', Keys) then
+    exit;
+  for I := 0 to GetArrayLength(Keys) - 1 do
+    if RegQueryStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Keys[I],
+                           'InstallLocation', Loc) and (Loc <> '') and SameDir(Loc, Dir) and
+       RegQueryStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\' + Keys[I],
+                           'DisplayName', Name) then
+    begin
+      Result := Name;
+      exit;
+    end;
+end;
+
+function InitializeSetup: Boolean;
+var
+  Image, Exe, Dir, Ours, Other, Why, WayOut: String;
+begin
+  Result := True;
+  if not RegQueryStringValue(HKLM, 'SYSTEM\CurrentControlSet\Services\uvpn', 'ImagePath', Image) then
+    exit; // no service: a fresh install
+  Exe := RemoveQuotes(Trim(Image));
+  if not FileExists(Exe) then
+    exit; // a leftover: its program is gone, the service is ours to take
+  Dir := ExtractFileDir(Exe);
+  if RegQueryStringValue(HKLM64, OurUninstallKey, 'InstallLocation', Ours) and SameDir(Ours, Dir) then
+    exit; // an upgrade, or a reinstall
+  Other := ProductIn(Dir);
+  if Other <> '' then
+    WayOut := 'Uninstall ' + Other + ' first, then run this setup again.'
+  else begin
+    // registered by hand (uvpn-service --install from a build folder):
+    // nothing in Apps to uninstall
+    Other := 'another VPN client built on uvpn';
+    WayOut := 'Remove it first with "' + Exe + '" --uninstall from an administrator ' +
+              'prompt, then run this setup again.';
+  end;
+  Why := '{#FlavourProduct} cannot be installed while ' + Other + ' is installed (in ' +
+         Dir + '): both would use the same uvpn service.';
+  Log(Why + ' ' + WayOut); // what a silent setup leaves in its /LOG
+  SuppressibleMsgBox(Why + #13#10#13#10 + WayOut, mbCriticalError, MB_OK, IDOK);
+  Result := False;
+end;
+
 // Windows 11 and Server 2025 are build 22000 and later
 function IsWin11: Boolean;
 begin
