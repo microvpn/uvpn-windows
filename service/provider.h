@@ -6,18 +6,19 @@
 //
 // An administrator registers a provider's program in HKLM\SOFTWARE\uvpn,
 // value Provider (only administrators can write there).  The service runs
-// it for one user: the one at the console.  When another takes the
-// console (a switch of user, a sign-out), that one's tunnel is stopped, its
-// provider told to stop, and the new user's starts, with their token on
-// their desktop (docs/PROVIDER.md).  It talks to the service alone, over
+// it for one user: the one at the console, or one signed in over Remote
+// Desktop (seat.h says which).  When that changes (a switch of user, a
+// sign-out), that one's tunnel is stopped, its provider told to stop, and
+// the new user's starts, with their token on their desktop
+// (docs/PROVIDER.md).  It talks to the service alone, over
 // a channel it inherits (--helper HANDLE).  What it may ask, what the
 // user's presses do, the account and the GUI's fields are phost's
 // (uvpn's phost/phost.h); this is the rest: the process, the channel, the
-// console, and the tunnel through the session.  The GUI of
+// user's session, and the tunnel through the session.  The GUI of
 // its user sees it in the status and steers it with the commands of
 // GUI-CONTRACT.md; any other user's GUI sees that it is someone else's.
 //
-// Threads: the watcher follows the console, restarts a provider that
+// Threads: the watcher follows the users' sessions, restarts a provider that
 // exited and tells it of the tunnel; a reader per start of the provider
 // serves its requests, one at a time; the worker starts the tunnel.
 //
@@ -28,7 +29,7 @@
 // While it does, the watcher tells the provider nothing; a start that
 // fails is told as ev=tunnel state=down with error=.  A cancel (the
 // user's Disconnect, Sign out or Remove this device, tunnel-down, the user
-// leaving the console, the service stopping) empties the slot, tells the
+// losing the provider to another, the service stopping) empties the slot, tells the
 // worker to give up, and stops the tunnel: all under mu_, so it comes
 // before a start, or after and stops it.
 //
@@ -57,9 +58,10 @@ class Providers {
 public:
 	explicit Providers(Session &s) : session_(s) {}
 
-	// Service start: the console's user's provider, and the watcher
+	// Service start: the provider for the user seat.h picks, and the watcher
 	void start();
-	// SERVICE_CONTROL_SESSIONCHANGE: the console may have a new user
+	// SERVICE_CONTROL_SESSIONCHANGE: a sign-in, sign-out, connect or
+	// disconnect may change whose provider runs
 	void session_change();
 	// Service stop: the tunnel stopped, the provider told, then gone
 	void shutdown();
@@ -99,7 +101,8 @@ private:
 	};
 	using P = std::shared_ptr<Provider>;
 
-	void follow_console();
+	void follow_users();
+	unsigned unread_ = 0; // follow_users()'s alone: ticks the sessions were unread
 	void launch_locked(const P &p);
 	void stop(const P &p);
 	void reader(P p, HANDLE chan, unsigned launch);
@@ -126,7 +129,7 @@ private:
 	Session &session_;
 	std::mutex mu_;
 	std::condition_variable work_; // a profile in a slot, or quitting
-	P current_; // the console user's, or none
+	P current_; // the user's of the session seat.h picks, or none
 	bool quitting_ = false;
 	HANDLE quit_ = nullptr, change_ = nullptr;
 	std::thread watcher_, worker_;

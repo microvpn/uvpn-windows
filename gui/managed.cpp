@@ -32,6 +32,7 @@ const char *name(Screen s)
 	switch (s) {
 	case Screen::unreachable: return "unreachable";
 	case Screen::not_set_up: return "not-set-up";
+	case Screen::unavailable: return "unavailable";
 	case Screen::other_user: return "other-user";
 	case Screen::disconnecting: return "disconnecting";
 	case Screen::connected: return "connected";
@@ -67,6 +68,11 @@ View view(const model::Model &m)
 	// the table, row by row: the first that holds
 	if (!m.service_up) {
 		v.screen = Screen::unreachable;
+		return v;
+	}
+	if (m.managed_unavailable) {
+		v.screen = Screen::unavailable;
+		v.line = "unavailable";
 		return v;
 	}
 	if (!m.managed && !m.managed_other) {

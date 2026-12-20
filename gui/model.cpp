@@ -232,6 +232,7 @@ void Model::update(const proto::Msg &st, uint64_t now_ms)
 	}
 	managed = service_up && st.get("managed") == "1";
 	managed_other = service_up && st.get("managed") == "other";
+	managed_unavailable = service_up && st.get("managed") == "unavailable";
 	account = clean(st.get("account"), 16);
 	enrolled = st.get("account-enrolled") == "1";
 	account_user = clean(st.get("account-user"), 64);

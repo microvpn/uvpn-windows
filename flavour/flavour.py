@@ -40,6 +40,7 @@ TEXTS = {
     'connecting': 'Connecting…',
     'disconnecting': 'Disconnecting…',
     'in_use': 'In use by another user',
+    'unavailable': 'Not available in this session.',
     'not_set_up': 'This app is not set up on this computer. Ask your administrator.',
     'starting': 'Starting\u2026',
     'error.generic': 'Something went wrong.',
