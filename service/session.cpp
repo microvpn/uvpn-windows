@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "helper.h"
+#include "rdp.h"
 #include "profiles.h"
 #include "setup.h"
 #include "util.h"
@@ -745,7 +746,19 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 // end_locked() sets.
 void Session::watcher(HANDLE proc, uint64_t epoch)
 {
-	WaitForSingleObject(proc, INFINITE);
+	// meanwhile, every second: the Remote Desktop connections' peers stay
+	// outside the tunnel (rdp.h)
+	std::string peers_key;
+	while (WaitForSingleObject(proc, 1000) == WAIT_TIMEOUT) {
+		std::vector<rdp::Peer> peers = rdp::peers();
+		std::string k = rdp::key(peers);
+		if (k == peers_key)
+			continue;
+		peers_key = k;
+		std::lock_guard<std::mutex> l(mu_);
+		if (epoch_ == epoch)
+			net_.rdp(peers);
+	}
 
 	std::unique_lock<std::mutex> l(mu_);
 	// let the reader take uvpn's last lines first

@@ -10,7 +10,8 @@
 // redirect() adds 0.0.0.0/1 + 128.0.0.0/1 (::/1 + 8000::/1) on the adapter.
 // Each bypass address (a peer's transport address) that a redirect or a
 // route covers gets a host route through the path it has outside the
-// tunnel, first, so the tunnel does not carry itself.
+// tunnel, first, so the tunnel does not carry itself; so does each peer of
+// a Remote Desktop connection (rdp.h), so that it is not cut.
 // dns() adds an NRPT rule sending the domains (all names if none) to the
 // servers.
 // dns_block() blocks DNS outside the adapter (wfp.h).
@@ -29,6 +30,7 @@
 #include <vector>
 
 #include "netops.h"
+#include "rdp.h"
 #include "wfp.h"
 
 class NetConfig : public NetOps {
@@ -63,6 +65,11 @@ public:
 
 	// Our adapter, while a session has it (begin())
 	NET_LUID luid() const { return luid_; }
+	// The peers of the Remote Desktop connections now (rdp.h): kept
+	// outside the tunnel as the servers are, but one that came in through
+	// the tunnel (to an address of ours; kept())
+	void rdp(const std::vector<::rdp::Peer> &peers);
+
 	// The system's network changed: each server's host route follows it
 	void network_changed() { keep_servers_out(); }
 
@@ -94,6 +101,10 @@ private:
 	bool route_outside(const SOCKADDR_INET &remote, MIB_IPFORWARD_ROW2 *best) const;
 	DWORD no_dad();
 	void keep_servers_out();
+	// The addresses kept outside the tunnel: servers_, and rdp_'s peers
+	// but those that came in on an address of the tunnel's (looked at
+	// each time, as addrs_ changes)
+	std::vector<SOCKADDR_INET> kept() const;
 	void bypass_del_all();
 	void bypass_save();
 	DWORD dns_set(const std::string &key, const std::vector<std::string> &servers,
@@ -109,6 +120,7 @@ private:
 	SOCKADDR_INET redirect_gw_[2] = {}; // family only: on-link
 	std::vector<MIB_IPFORWARD_ROW2> bypass_; // host routes outside the tunnel
 	std::vector<SOCKADDR_INET> servers_;     // net-set's bypass addresses
+	std::vector<::rdp::Peer> rdp_;           // Remote Desktop peers (rdp.h)
 	std::map<std::string, std::wstring> nrpt_; // a record's domains: its rule's key
 	int nrpt_seq_ = 0;
 	DnsBlock wfp_;

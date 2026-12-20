@@ -59,6 +59,14 @@ bool parse_addr(const std::string &s, SOCKADDR_INET *a)
 	return false;
 }
 
+bool has_addr(const std::vector<SOCKADDR_INET> &v, const SOCKADDR_INET &a)
+{
+	for (auto &x : v)
+		if (same_addr(x, a))
+			return true;
+	return false;
+}
+
 std::string addr_str(const SOCKADDR_INET &a)
 {
 	char buf[INET6_ADDRSTRLEN] = "";
@@ -277,6 +285,7 @@ void NetConfig::end()
 	routes_.clear();
 	addrs_.clear();
 	servers_.clear();
+	rdp_.clear();
 	have_luid_ = false;
 }
 
@@ -368,7 +377,7 @@ DWORD NetConfig::route_add(const SOCKADDR_INET &dst, int prefix, const SOCKADDR_
 	row.Metric = 0; // on top of the interface metric
 	// a peer in it stays outside the tunnel (the route to a server's own
 	// network): else the tunnel would carry itself
-	for (auto &s : servers_)
+	for (auto &s : kept())
 		if (covers(dst, prefix, s))
 			bypass_add(s);
 	DWORD err = CreateIpForwardEntry2(&row);
@@ -415,7 +424,8 @@ DWORD NetConfig::bypass(bool add, const SOCKADDR_INET &a)
 			if (add)
 				return NO_ERROR;
 			servers_.erase(it);
-			bypass_del(a);
+			if (!has_addr(kept(), a)) // a Remote Desktop peer stays out
+				bypass_del(a);
 			return NO_ERROR;
 		}
 	if (!add)
@@ -435,11 +445,30 @@ void NetConfig::settle()
 	for (size_t i = bypass_.size(); i-- > 0;) {
 		SOCKADDR_INET a = bypass_[i].DestinationPrefix.Prefix;
 		bool keep = false;
-		for (auto &s : servers_)
+		for (auto &s : kept())
 			keep |= same_addr(s, a) && covered(s);
 		if (!keep)
 			bypass_del(a);
 	}
+}
+
+void NetConfig::rdp(const std::vector<::rdp::Peer> &peers)
+{
+	rdp_ = peers;
+	settle(); // out what is now kept, and a gone peer's route away
+}
+
+std::vector<SOCKADDR_INET> NetConfig::kept() const
+{
+	std::vector<SOCKADDR_INET> v = servers_;
+	for (auto &p : rdp_) {
+		bool through = false; // came in on the tunnel: its replies go back there
+		for (auto &a : addrs_)
+			through |= same_addr(a.a, p.local);
+		if (!through && !has_addr(v, p.remote))
+			v.push_back(p.remote);
+	}
+	return v;
 }
 
 // Would a redirect or a route of ours take @a into the tunnel?
@@ -457,7 +486,7 @@ bool NetConfig::covered(const SOCKADDR_INET &a) const
 // route covers, following the way out when the network changes
 void NetConfig::keep_servers_out()
 {
-	for (auto &s : servers_)
+	for (auto &s : kept())
 		if (covered(s))
 			bypass_add(s);
 }
@@ -578,7 +607,7 @@ DWORD NetConfig::redirect(bool add, bool v6, const SOCKADDR_INET *gw)
 		return NO_ERROR;
 	// the peers first: the half routes would make the tunnel the best
 	// route to them
-	for (auto &s : servers_)
+	for (auto &s : kept())
 		if ((s.si_family == AF_INET6) == v6)
 			bypass_add(s);
 	if (!half_routes(v6, gw, true)) {

@@ -27,6 +27,7 @@
 #include "netops.h"
 #include "netwatch.h"
 #include "profiles.h"
+#include "rdp.h"
 #include "seat.h"
 #include "proto.h"
 #include "wayout.h"
@@ -862,6 +863,50 @@ void test_pick()
 	CHECK(id(pick({bob}, CON, 3, "C")) == 2);
 }
 
+// The Remote Desktop connections' peers (rdp.h)
+void test_rdp_pick()
+{
+	auto v4 = [](const char *s) {
+		SOCKADDR_INET a = {};
+		a.si_family = AF_INET;
+		inet_pton(AF_INET, s, &a.Ipv4.sin_addr);
+		return a;
+	};
+	auto v6 = [](const char *s) {
+		SOCKADDR_INET a = {};
+		a.si_family = AF_INET6;
+		inet_pton(AF_INET6, s, &a.Ipv6.sin6_addr);
+		return a;
+	};
+	const DWORD EST = MIB_TCP_STATE_ESTAB, SYN = MIB_TCP_STATE_SYN_RCVD,
+		    WAIT = MIB_TCP_STATE_TIME_WAIT, RDP = 1234, USER = 5678;
+	SOCKADDR_INET me = v4("10.0.0.5"), me6 = v6("2001:db8:1::5");
+	std::vector<rdp::Conn> c = {
+		{v4("198.51.100.9"), me, 443, EST, RDP},   // another port: not ours
+		{v4("203.0.113.5"), me, 3389, SYN, RDP},   // a SYN can come from anyone: no
+		{v4("192.0.2.7"), me, 3389, EST, RDP},     // a client
+		{v4("192.0.2.7"), me, 3389, EST, RDP},     // its second connection: once
+		{v4("192.0.2.8"), me, 3389, WAIT, RDP},    // closing: no
+		{v4("198.51.100.1"), me, 3389, EST, USER}, // a user's own socket on 3389: no
+		{v4("127.0.0.1"), me, 3389, EST, RDP},     // loopback: no
+		{v4("169.254.1.1"), me, 3389, EST, RDP},   // link-local: no
+		{v6("2001:db8::1"), me6, 3389, EST, RDP},
+		{v6("fe80::1"), me6, 3389, EST, RDP},      // link-local: no
+	};
+	CHECK_EQ(rdp::key(rdp::pick(c, 3389, RDP)),
+		 std::string("192.0.2.7>10.0.0.5 2001:db8::1>2001:db8:1::5 "));
+	CHECK_EQ(rdp::key(rdp::pick(c, 3390, RDP)), std::string());
+	// Remote Desktop not running: nothing, whatever holds the port
+	CHECK_EQ(rdp::key(rdp::pick(c, 3389, 0)), std::string());
+
+	std::vector<rdp::Conn> many;
+	for (int i = 0; i < 40; i++) {
+		std::string a = "192.0.2." + std::to_string(i + 1);
+		many.push_back({v4(a.c_str()), me, 3389, EST, RDP});
+	}
+	CHECK(rdp::pick(many, 3389, RDP).size() == rdp::MAX_PEERS);
+}
+
 int main()
 {
 	test_msg();
@@ -874,6 +919,7 @@ int main()
 	test_valid_name();
 	test_check_profile();
 	test_pick();
+	test_rdp_pick();
 	test_wayout_covers();
 	test_wayout_office();
 	test_wayout_roam();
