@@ -162,27 +162,34 @@ std::string check_profile(const std::string &text)
 		return "the profile is too large";
 	if (text.find('\0') != std::string::npos)
 		return "the profile is not a text file";
+	// uvpn trims with isspace(), which takes these too; no profile needs
+	// them, so rather than trim alike everywhere, refuse them
+	if (text.find_first_of("\v\f") != std::string::npos)
+		return "the profile holds a vertical tab or form feed";
 	// uvpn drops every '\r' before it parses (config_read_fp()); read
 	// what it reads
 	std::string plain = text;
 	plain.erase(std::remove(plain.begin(), plain.end(), '\r'), plain.end());
 	std::istringstream in(plain);
 	std::string line, inline_tag;
+	bool in_block = false; // inline_tag may be "", for "<>"
 	int n = 0;
 	while (std::getline(in, line)) {
 		n++;
 		std::string where = " (line " + std::to_string(n) + ")";
 
 		// An inline block ends only at a line that is "</tag>" and
-		// blanks, as uvpn reads it; more on that line is an error there
-		// too.  Ending a block where uvpn would not is safe (its options
-		// are then only data to uvpn), the other way round is not.
-		if (!inline_tag.empty()) {
+		// blanks, before it or after, as uvpn reads it (block_end()); more
+		// on that line is an error there too.  Ending a block where uvpn
+		// would not is safe (its options are then only data to uvpn), the
+		// other way round is not.
+		if (in_block) {
 			std::string closing = "</" + inline_tag + ">";
-			if (line.compare(0, closing.size(), closing) == 0) {
-				if (line.find_first_not_of(" \t\r", closing.size()) != std::string::npos)
+			size_t at = line.find_first_not_of(" \t");
+			if (at != std::string::npos && line.compare(at, closing.size(), closing) == 0) {
+				if (line.find_first_not_of(" \t\r", at + closing.size()) != std::string::npos)
 					return "text after " + closing + where;
-				inline_tag.clear();
+				in_block = false;
 			}
 			continue;
 		}
@@ -195,14 +202,17 @@ std::string check_profile(const std::string &text)
 		if (line[0] == '#' || line[0] == ';')
 			continue;
 		if (line[0] == '<') {
-			std::string tag = lower(line);
 			// <connection>, <pull> and <peer> hold options, checked
-			// like the rest; any other block is inline data
-			if (tag == "<connection>" || tag == "</connection>" || tag == "<pull>" ||
-			    tag == "</pull>" || tag == "<peer>" || tag == "</peer>")
+			// like the rest; any other block is inline data.  As
+			// written: uvpn's tags are case-sensitive, and to it
+			// "<PULL>" is a block of data like any other
+			if (line == "<connection>" || line == "</connection>" || line == "<pull>" ||
+			    line == "</pull>" || line == "<peer>" || line == "</peer>")
 				continue;
-			if (tag.size() > 2 && tag.back() == '>' && tag[1] != '/')
-				inline_tag = line.substr(1, line.size() - 2); // as written
+			// a block opens as in uvpn: "<", not "/", ..., ">"; "<>"
+			// too (tag "")
+			if (line.size() >= 2 && line.back() == '>' && line[1] != '/')
+				inline_tag = line.substr(1, line.size() - 2), in_block = true;
 			continue;
 		}
 
@@ -232,5 +242,9 @@ std::string check_profile(const std::string &text)
 			       "and password inline in an <auth-user-pass> block" +
 			       where;
 	}
+	// uvpn refuses a block that never ends; so do we, rather than guess
+	// where it thinks it ends
+	if (in_block)
+		return "<" + inline_tag + "> is not closed";
 	return {};
 }

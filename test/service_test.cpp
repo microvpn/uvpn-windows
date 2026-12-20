@@ -436,7 +436,9 @@ void test_check_profile()
 	CHECK(refused("<peer>\nconfig x\n</peer>\n"));
 	CHECK(refused("<connection>\nca x.pem\n</connection>\n"));
 	CHECK(refused("<pull>\nremote b.example\ncert c.pem\n</pull>\n"));
-	CHECK(refused("<PULL>\nauth-user-pass creds.txt\n</PULL>\n"));
+	// uvpn's tags are case-sensitive: "<PULL>" is a block it skips, so
+	// what is in it is data
+	CHECK_EQ(check_profile("<PULL>\nauth-user-pass creds.txt\n</PULL>\n"), "");
 	CHECK_EQ(check_profile("<pull>\nname b\nremote b.example\n<ca>\nconfig x\n</ca>\n</pull>\n"), "");
 
 	// in an inline block they are data, as uvpn reads them ...
@@ -447,9 +449,27 @@ void test_check_profile()
 	CHECK(refused("<ca>\n</ca> config x\n"));
 	CHECK(refused("<ca>\n</ca>x\n"));
 	// the end must be as the start was written; otherwise the block goes
-	// on for uvpn too
-	CHECK_EQ(check_profile("<CA>\n</ca>\nconfig x\n"), "");
+	// on, and one that never ends is refused, as uvpn does
+	CHECK(refused("<CA>\n</ca>\nconfig x\n"));
 	CHECK(refused("<CA>\n</CA>\nconfig x\n"));
+	CHECK(refused("<ca>\nx\n"));
+	// blanks before the end, as uvpn allows them: the block ends there
+	CHECK(refused("<ca>\n </ca>\nhelper 5\n"));
+	CHECK(refused("<ca>\n\t</ca>\ndco-handle 7\n"));
+	CHECK(refused("<ca>\n</ca>\n<cert>\n  </cert>\ndev tap\n"));
+	// and opens as in uvpn: its tags are case-sensitive, so "<PULL>" is
+	// a data block there, whose end ends what the check took for <ca>
+	CHECK(refused("<PULL>\n<ca>\n</PULL>\nhelper 5\n</ca>\n"));
+	CHECK(refused("<Peer>\n<ca>\n</Peer>\ndco-handle 7\n</ca>\n"));
+	// "<>" is a block (tag "") to uvpn
+	CHECK(refused("<>\n<ca>\n</>\nhelper 5\n</ca>\n"));
+	CHECK(refused("<>\n"));
+	// uvpn trims \v and \f as blanks: refused outright
+	CHECK(refused("\v<x>\n<ca>\n</x>\nhelper 5\n</ca>\n"));
+	CHECK(refused("client\f\n"));
+	// the real ones still pass through to their options
+	CHECK_EQ(check_profile("<pull>\nremote a 1194\n</pull>\n<ca>\nx\n </ca>\n"), "");
+	CHECK(refused("<pull>\nhelper 5\n</pull>\n"));
 
 	// uvpn drops every CR before it reads: so do we
 	CHECK(refused("client\r\nconfig x\r\n"));
@@ -458,7 +478,10 @@ void test_check_profile()
 	CHECK(refused("<ca>\n</c\ra>\nconfig x\n"));
 
 	// every option uvpn's names_file() lists, refused here too: a new one
-	// there fails this until it is added to check_profile()
+	// there fails this until it is added to check_profile().  Only that
+	// list: options uvpn refuses elsewhere (config, tun-fd in
+	// apply_option()) are checked above by name, and one that loads a file
+	// without being in names_file() is missed by both sides
 	std::vector<std::string> named = uvpn_file_options();
 	CHECK(named.size() >= 6); // the list was found where it was
 	for (const auto &o : named)
