@@ -291,8 +291,10 @@ void Providers::launch_locked(const P &p)
 	p->started_at = now;
 	ph_restarted(&p->host);
 	last_tunnel_.clear(); // a new process hears where the tunnel stands
+	// made under mu_: how long the GUI's status may have waited for it
 	note(p, "started " + util::narrow(program_) + ", process " +
-			std::to_string(pi.dwProcessId));
+			std::to_string(pi.dwProcessId) + ", in " +
+			std::to_string(GetTickCount64() - now) + " ms");
 	unsigned launch = ++p->launch;
 	{
 		std::lock_guard<std::mutex> w(p->write);

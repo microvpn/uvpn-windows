@@ -47,6 +47,8 @@ std::wstring uvpn_desktop()
 	if (!desktop.empty())
 		return desktop;
 	Sd sd(L"D:P(A;;GA;;;SY)(A;;GA;;;WD)S:(ML;;NW;;;LW)");
+	if (!sd.valid())
+		return {};
 	HWINSTA ws = CreateWindowStationW(L"uvpn", 0, WINSTA_ALL_ACCESS, &sd.sa);
 	if (!ws)
 		return {};
@@ -148,6 +150,10 @@ bool make_channel(HANDLE *server, HANDLE *client, std::string *err)
 	StringFromGUID2(g, gs, ARRAYSIZE(gs));
 	std::wstring name = L"\\\\.\\pipe\\uvpn-helper-" + std::wstring(gs);
 	Sd sd(L"D:P(A;;GA;;;SY)");
+	if (!sd.valid()) {
+		*err = "the channel's security descriptor: " + util::win_error(GetLastError());
+		return false;
+	}
 	*server = CreateNamedPipeW(name.c_str(),
 				   PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
 					   FILE_FLAG_FIRST_PIPE_INSTANCE,

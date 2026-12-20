@@ -74,6 +74,12 @@ bool trusted_dir(const std::wstring &d)
 bool make_dirs()
 {
 	Sd sd(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+	if (!sd.valid()) {
+		event_log(EVENTLOG_ERROR_TYPE,
+			  L"uvpn-service: the data folders' security descriptor: " +
+				  util::widen(util::win_error(GetLastError())));
+		return false;
+	}
 	for (const std::wstring &d : {data_dir(), config_dir()}) {
 		if (GetFileAttributesW(d.c_str()) != INVALID_FILE_ATTRIBUTES && !trusted_dir(d)) {
 			GUID g;
