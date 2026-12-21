@@ -18,6 +18,7 @@
 #include <wchar.h>
 
 #include "netcfg.h"
+#include "nrpt.h"
 #include "wayout.h"
 #include "wfp.h"
 
@@ -27,27 +28,18 @@
  * and some networks drop.  TCP inside the tunnel derives its MSS from it. */
 #define SESSION_MTU 1416
 
-/* NRPT: local rules, and the group policy ones, which replace the local
- * ones whenever the policy key exists */
-#define NRPT_LOCAL  L"SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters\\DnsPolicyConfig"
-#define NRPT_GPO    L"SOFTWARE\\Policies\\Microsoft\\Windows NT\\DNSClient\\DnsPolicyConfig"
-#define NRPT_PREFIX L"uvpn-"
-#define RULE_LEN    24 /* "uvpn-" and 16 hex digits */
-
 /* The host routes outside the tunnel, for a crashed run's to be removed */
 #define REG_KEY	   L"SOFTWARE\\uvpn"
 #define REG_BYPASS L"BypassRoutes"
 
 static void routes_of(struct netcfg *n, const struct uvpn_netset *want);
-static void rule_names(const struct uvpn_netset *want, wchar_t names[][RULE_LEN]);
 static void keep_out(struct netcfg *n);
 static int ensure_addrs(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len);
 static int ensure_routes(struct netcfg *n, char *err, size_t len);
-static int ensure_dns(struct netcfg *n, const struct uvpn_netset *want,
-		      wchar_t names[][RULE_LEN], char *err, size_t len);
+static int ensure_dns(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len);
 static int ensure_dns_block(struct netcfg *n, bool on, char *err, size_t len);
 static void remove_dns_block(struct netcfg *n);
-static int remove_extra_dns(struct netcfg *n, wchar_t names[][RULE_LEN], int nnames);
+static void remove_extra_dns(struct netcfg *n, const struct netset_dns *keep, int nkeep);
 static void remove_extra_routes(struct netcfg *n);
 static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *addrs, int naddrs);
 static void drop_unneeded_bypass(struct netcfg *n);
@@ -59,7 +51,6 @@ static void log_redirects(struct netcfg *n, const bool before[2]);
 
 int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t errlen)
 {
-	wchar_t rules[NETSET_MAX_DNS][RULE_LEN];
 	bool redirected[2] = {false, false};
 
 	n->nchanges = 0;
@@ -74,7 +65,6 @@ int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, si
 	 * adapter (a redirect is two /1 routes) */
 	n->want = *want;
 	routes_of(n, want);
-	rule_names(want, rules);
 
 	/* 1. The servers outside the tunnel first: the routes below would
 	 * take them in */
@@ -84,14 +74,14 @@ int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, si
 	 * too much in the tunnel, never too little, and uvpn sends the set
 	 * again */
 	if (ensure_addrs(n, want, err, errlen) < 0 || ensure_routes(n, err, errlen) < 0 ||
-	    ensure_dns(n, want, rules, err, errlen) < 0 ||
+	    ensure_dns(n, want, err, errlen) < 0 ||
 	    ensure_dns_block(n, want->dns_block, err, errlen) < 0)
 		return -1;
 
 	/* 3. Remove what is there but not wanted */
 	if (!want->dns_block)
 		remove_dns_block(n);
-	remove_extra_dns(n, rules, want->ndns);
+	remove_extra_dns(n, want->dns, want->ndns);
 	remove_extra_routes(n);
 	remove_extra_addrs(n, want->addr, want->naddr);
 	drop_unneeded_bypass(n);
@@ -481,122 +471,8 @@ static void log_redirects(struct netcfg *n, const bool before[2])
 }
 
 /* ---------------------------------------------------------------------
- * DNS: an NRPT rule per DNS record, named for what it says, so a rule
- * that is there already is the one wanted
+ * DNS: an NRPT rule per DNS record (nrpt.h)
  */
-
-static void rule_names(const struct uvpn_netset *want, wchar_t names[][RULE_LEN])
-{
-	for (int i = 0; i < want->ndns; i++) {
-		const struct netset_dns *d = &want->dns[i];
-		unsigned long long h = 14695981039346656037ULL; /* FNV-1a */
-		const unsigned char *p;
-
-		for (int k = 0; k < d->nservers; k++)
-			for (p = (const unsigned char *)&d->servers[k];
-			     p < (const unsigned char *)(&d->servers[k] + 1); p++)
-				h = (h ^ *p) * 1099511628211ULL;
-		for (int k = 0; k < d->ndomains; k++)
-			for (p = (const unsigned char *)d->domains[k];; p++) {
-				h = (h ^ *p) * 1099511628211ULL;
-				if (!*p)
-					break;
-			}
-		swprintf(names[i], RULE_LEN, NRPT_PREFIX L"%016llx", h);
-	}
-}
-
-static bool nrpt_gpo(void)
-{
-	HKEY k;
-
-	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, NRPT_GPO, 0, KEY_READ, &k) != ERROR_SUCCESS)
-		return false;
-	RegCloseKey(k);
-	return true;
-}
-
-/* Make the DNS client read the rules again.  For the group policy ones,
- * as OpenVPN's interactive service does: publish WNF_GPOL_SYSTEM_CHANGES
- * (a policy refresh would apply the real policy instead, dropping ours) */
-static void nrpt_reload(bool gpo)
-{
-	typedef LONG(NTAPI * publish_fn)(INT64, INT64, INT64, ULONG, INT64);
-	SC_HANDLE scm, svc;
-
-	if (gpo) {
-		HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-		publish_fn publish =
-			ntdll ? (publish_fn)(void *)GetProcAddress(ntdll, "RtlPublishWnfStateData")
-			      : NULL;
-		if (publish)
-			publish(0x0D891E2AA3BC0875, 0, 0, 0, 0);
-	}
-	scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-	if (!scm)
-		return;
-	svc = OpenServiceW(scm, L"Dnscache", SERVICE_PAUSE_CONTINUE);
-	if (svc) {
-		SERVICE_STATUS st;
-		ControlService(svc, SERVICE_CONTROL_PARAMCHANGE, &st);
-		CloseServiceHandle(svc);
-	}
-	CloseServiceHandle(scm);
-}
-
-/* The rule @name under @base for @d: "." for all names, else each domain
- * as ".example.com"; the servers "a;b" */
-static DWORD write_rule(const wchar_t *base, const wchar_t *name, const struct netset_dns *d)
-{
-	wchar_t path[256], names[NETSET_MAX_DNS_DOMAINS * (NETSET_DOMLEN + 2) + 4];
-	wchar_t servers[NETSET_MAX_DNS_SERVERS * (NETSET_ADDRLEN + 1) + 1] = L"";
-	DWORD version = 2, options = 8; /* 8: generic DNS servers */
-	size_t at = 0;
-	HKEY k;
-	LSTATUS e;
-
-	if (!d->ndomains) {
-		names[at++] = L'.';
-		names[at++] = L'\0';
-	}
-	for (int i = 0; i < d->ndomains; i++) {
-		const char *s = d->domains[i];
-		size_t len = strlen(s);
-
-		while (len > 1 && s[len - 1] == '.')
-			len--;
-		if (s[0] != '.')
-			names[at++] = L'.';
-		for (size_t c = 0; c < len; c++)
-			names[at++] = (wchar_t)(unsigned char)s[c];
-		names[at++] = L'\0';
-	}
-	names[at++] = L'\0';
-	for (int i = 0; i < d->nservers; i++) {
-		char s[NETSET_ADDRLEN];
-		wchar_t w[NETSET_ADDRLEN];
-
-		netset_ip_str(&d->servers[i], s);
-		swprintf(w, NETSET_ADDRLEN, L"%hs", s);
-		if (i)
-			wcscat(servers, L";");
-		wcscat(servers, w);
-	}
-
-	swprintf(path, ARRAYSIZE(path), L"%s\\%s", base, name);
-	e = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL);
-	if (e != ERROR_SUCCESS)
-		return e;
-	RegSetValueExW(k, L"Version", 0, REG_DWORD, (const BYTE *)&version, sizeof(version));
-	RegSetValueExW(k, L"ConfigOptions", 0, REG_DWORD, (const BYTE *)&options, sizeof(options));
-	RegSetValueExW(k, L"Name", 0, REG_MULTI_SZ, (const BYTE *)names,
-		       (DWORD)(at * sizeof(wchar_t)));
-	RegSetValueExW(k, L"GenericDNSServers", 0, REG_SZ, (const BYTE *)servers,
-		       (DWORD)((wcslen(servers) + 1) * sizeof(wchar_t)));
-	RegSetValueExW(k, L"IPSECCARestriction", 0, REG_SZ, (const BYTE *)L"", sizeof(wchar_t));
-	RegCloseKey(k);
-	return ERROR_SUCCESS;
-}
 
 static void dns_text(const struct netset_dns *d, char *buf, size_t len)
 {
@@ -613,79 +489,38 @@ static void dns_text(const struct netset_dns *d, char *buf, size_t len)
 		at += snprintf(buf + at, len - at, "%s%s", i ? "," : "", d->domains[i]);
 }
 
-static int ensure_dns(struct netcfg *n, const struct uvpn_netset *want,
-		      wchar_t names[][RULE_LEN], char *err, size_t len)
+static int ensure_dns(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len)
 {
-	bool gpo = nrpt_gpo(), added = false;
-	const wchar_t *base = gpo ? NRPT_GPO : NRPT_LOCAL;
+	bool gpo = nrpt_gpo(), any = false;
 	char text[600];
 	int ret = 0;
 
 	for (int i = 0; i < want->ndns; i++) {
-		wchar_t path[256];
-		HKEY k;
-		DWORD e;
+		bool added;
+		DWORD e = nrpt_add(&want->dns[i], &added);
 
-		swprintf(path, ARRAYSIZE(path), L"%s\\%s", base, names[i]);
-		if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &k) == ERROR_SUCCESS) {
-			RegCloseKey(k);
-			continue; /* there already */
-		}
 		dns_text(&want->dns[i], text, sizeof(text));
-		e = write_rule(base, names[i], &want->dns[i]);
-		if (e != ERROR_SUCCESS) {
+		if (e != NO_ERROR) {
 			ret = failed(e, err, len, "DNS %s", text);
 			break;
 		}
-		added = true;
-		changed(n, "+DNS %s%s", text, gpo ? " (in the group policy rules, in force here)" : "");
+		if (added)
+			changed(n, "+DNS %s%s", text, gpo ? " (in the group policy rules, in force here)" : "");
+		any |= added;
 	}
-	if (added)
-		nrpt_reload(gpo);
+	if (any)
+		nrpt_reload();
 	return ret;
 }
 
-/* Our rules under @base but @names (none: all of ours) */
-static int remove_rules(const wchar_t *base, wchar_t names[][RULE_LEN], int nnames)
+static void remove_extra_dns(struct netcfg *n, const struct netset_dns *keep, int nkeep)
 {
-	wchar_t gone[64][RULE_LEN];
-	int ngone = 0;
-	HKEY k;
+	int gone = nrpt_remove_others(keep, nkeep);
 
-	if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, base, 0, KEY_READ | KEY_WRITE, &k) != ERROR_SUCCESS)
-		return 0;
-	for (DWORD i = 0; ngone < 64; i++) {
-		wchar_t name[256];
-		DWORD len = ARRAYSIZE(name);
-		bool wanted = false;
-
-		if (RegEnumKeyExW(k, i, name, &len, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
-			break;
-		if (wcsncmp(name, NRPT_PREFIX, wcslen(NRPT_PREFIX)) || len >= RULE_LEN)
-			continue;
-		for (int w = 0; w < nnames; w++)
-			wanted |= !wcscmp(name, names[w]);
-		if (!wanted)
-			wcscpy(gone[ngone++], name);
-	}
-	for (int i = 0; i < ngone; i++)
-		RegDeleteTreeW(k, gone[i]);
-	RegCloseKey(k);
-	return ngone;
-}
-
-/* Our rules but the wanted ones in the base in force: the number removed */
-static int remove_extra_dns(struct netcfg *n, wchar_t names[][RULE_LEN], int nnames)
-{
-	bool gpo = nrpt_gpo();
-	int local = remove_rules(NRPT_LOCAL, names, gpo ? 0 : nnames);
-	int policy = remove_rules(NRPT_GPO, names, gpo ? nnames : 0);
-
-	for (int i = 0; i < local + policy; i++)
+	for (int i = 0; i < gone; i++)
 		changed(n, "-DNS rule");
-	if (local + policy)
-		nrpt_reload(policy > 0);
-	return local + policy;
+	if (gone)
+		nrpt_reload();
 }
 
 /* ---------------------------------------------------------------------
