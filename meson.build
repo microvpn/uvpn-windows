@@ -95,8 +95,9 @@ phost_dep = dependency('uvpn-phost')
 executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
-  'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.c', 'service/nrpt.c',
-  'service/helper.c', 'service/msg.c', 'service/wfp.c', 'service/netwatch.cpp', 'service/wayout.c',
+  'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.c', 'service/plan.c',
+  'service/nrpt.c', 'service/helper.c', 'service/msg.c', 'service/wfp.c', 'service/netwatch.cpp',
+  'service/wayout.c',
   'service/provider.cpp', 'service/disk.cpp', 'service/seat.cpp', 'service/rdp.cpp',
   service_res,
   include_directories : common_inc,
@@ -129,6 +130,13 @@ test('service', executable('uvpn-service-test',
                          cpp.find_library('iphlpapi'), cpp.find_library('oleaut32'),
                          cpp.find_library('wbemuuid'), cpp.find_library('wtsapi32'),
                          netset_dep]))
+
+# What a net-set puts in force: its routes, the addresses kept outside
+test('plan', executable('uvpn-plan-test',
+  'test/plan_test.c', 'service/plan.c', 'service/wayout.c',
+  include_directories : include_directories('service'),
+  c_args              : win_args,
+  dependencies        : [cc.find_library('ws2_32'), netset_dep]))
 
 # The way out to a server, from route tables made up in the test
 test('wayout', executable('uvpn-wayout-test',

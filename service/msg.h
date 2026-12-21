@@ -56,6 +56,8 @@ bool msg_keys(const struct msg *m, struct msg_fail *f, const char *keys);
 /* A label: printable, no spaces, @max bytes at most */
 bool msg_label(const struct msg *m, struct msg_fail *f, const char *key, size_t max,
 	       bool required);
+/* Text: printable, spaces too, @max bytes at most; may be missing */
+bool msg_text(const struct msg *m, struct msg_fail *f, const char *key, size_t max);
 /* A number in @lo..@hi, into *@v */
 bool msg_num(const struct msg *m, struct msg_fail *f, const char *key, long lo, long hi,
 	     long *v, bool required);
@@ -66,7 +68,8 @@ bool msg_word(const struct msg *m, struct msg_fail *f, const char *key, const ch
 bool msg_addr(const struct msg *m, struct msg_fail *f, const char *key, int fam);
 /* A counter: up to 20 digits */
 bool msg_counter(const struct msg *m, struct msg_fail *f, const char *key);
-/* "a,b,c": at most @max items, none empty, each @valid */
+/* "a,b,c": at most @max items, none empty, each @valid.  An empty list
+ * is refused: uvpn leaves the key out (helper_win.c) */
 bool msg_list(const struct msg *m, struct msg_fail *f, const char *key, int max,
 	      bool (*valid)(const char *item));
 
@@ -81,8 +84,10 @@ bool msg_int(const char *s, long lo, long hi, long *v);
 /* printf to @buf at *@at, NUL-terminated */
 void msg_put(char *buf, size_t len, size_t *at, const char *fmt, ...);
 
-/* @s fit for a value: CR and LF replaced, so it carries no line of its own */
-void msg_one_line(char *s);
+/* @s fit for a value or a log line: all but printable ASCII replaced
+ * with spaces, so it carries no line of its own, no control byte and no
+ * invalid UTF-8 */
+void msg_clean(char *s);
 
 #ifdef __cplusplus
 }

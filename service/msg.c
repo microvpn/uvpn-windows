@@ -78,10 +78,10 @@ void msg_put(char *buf, size_t len, size_t *at, const char *fmt, ...)
 		*at = *at + n < len ? *at + n : len - 1;
 }
 
-void msg_one_line(char *s)
+void msg_clean(char *s)
 {
 	for (; *s; s++)
-		if (*s == '\r' || *s == '\n')
+		if ((unsigned char)*s < ' ' || (unsigned char)*s >= 0x7f)
 			*s = ' ';
 }
 
@@ -118,14 +118,19 @@ static bool word_in(const char *word, const char *words)
 	return false;
 }
 
-/* @key's value into *@s: false if it has none, which is a failure only
- * when it is @required */
-static bool value_of(const struct msg *m, struct msg_fail *f, const char *key, bool required,
-		     const char **s, bool *ok)
+/* @key missing: a failure if it is @required */
+static bool missing(struct msg_fail *f, const char *key, bool required)
 {
-	*s = msg_get(m, key);
-	*ok = *s || !required || msg_refuse(f, "EINVAL", "missing '%s'", key);
-	return *s != NULL;
+	return !required || msg_refuse(f, "EINVAL", "missing '%s'", key);
+}
+
+/* @s printable ASCII, and spaces if @spaces */
+static bool printable(const char *s, bool spaces)
+{
+	for (; *s; s++)
+		if ((unsigned char)*s < ' ' || (unsigned char)*s >= 0x7f || (*s == ' ' && !spaces))
+			return false;
+	return true;
 }
 
 bool msg_keys(const struct msg *m, struct msg_fail *f, const char *keys)
@@ -147,39 +152,46 @@ bool msg_keys(const struct msg *m, struct msg_fail *f, const char *keys)
 bool msg_label(const struct msg *m, struct msg_fail *f, const char *key, size_t max,
 	       bool required)
 {
-	const char *s;
-	size_t n;
-	bool ok;
+	const char *s = msg_get(m, key);
 
-	if (!value_of(m, f, key, required, &s, &ok))
-		return ok;
-	n = strlen(s);
-	for (size_t i = 0; i < n; i++)
-		if ((unsigned char)s[i] <= ' ' || (unsigned char)s[i] >= 0x7f)
-			n = 0;
-	return (n && n <= max) || msg_refuse(f, "EINVAL", "bad %s", key);
+	if (!s)
+		return missing(f, key, required);
+	if (!*s || strlen(s) > max || !printable(s, false))
+		return msg_refuse(f, "EINVAL", "bad %s", key);
+	return true;
+}
+
+bool msg_text(const struct msg *m, struct msg_fail *f, const char *key, size_t max)
+{
+	const char *s = msg_get(m, key);
+
+	if (s && (strlen(s) > max || !printable(s, true)))
+		return msg_refuse(f, "EINVAL", "bad %s", key);
+	return true;
 }
 
 bool msg_num(const struct msg *m, struct msg_fail *f, const char *key, long lo, long hi,
 	     long *v, bool required)
 {
-	const char *s;
-	bool ok;
+	const char *s = msg_get(m, key);
 
-	if (!value_of(m, f, key, required, &s, &ok))
-		return ok;
-	return msg_int(s, lo, hi, v) || msg_refuse(f, "EINVAL", "bad %s '%.32s'", key, s);
+	if (!s)
+		return missing(f, key, required);
+	if (!msg_int(s, lo, hi, v))
+		return msg_refuse(f, "EINVAL", "bad %s '%.32s'", key, s);
+	return true;
 }
 
 bool msg_word(const struct msg *m, struct msg_fail *f, const char *key, const char *words,
 	      bool required)
 {
-	const char *s;
-	bool ok;
+	const char *s = msg_get(m, key);
 
-	if (!value_of(m, f, key, required, &s, &ok))
-		return ok;
-	return word_in(s, words) || msg_refuse(f, "EINVAL", "bad %s", key);
+	if (!s)
+		return missing(f, key, required);
+	if (!word_in(s, words))
+		return msg_refuse(f, "EINVAL", "bad %s", key);
+	return true;
 }
 
 static bool parse_addr(const char *s, SOCKADDR_INET *a)
@@ -196,39 +208,33 @@ static bool parse_addr(const char *s, SOCKADDR_INET *a)
 
 bool msg_addr(const struct msg *m, struct msg_fail *f, const char *key, int fam)
 {
+	const char *s = msg_get(m, key);
 	SOCKADDR_INET a;
-	const char *s;
-	bool ok;
 
-	if (!value_of(m, f, key, false, &s, &ok))
-		return ok;
-	return (parse_addr(s, &a) && (!fam || a.si_family == fam)) ||
-	       msg_refuse(f, "EINVAL", "bad %s '%.64s'", key, s);
+	if (s && (!parse_addr(s, &a) || (fam && a.si_family != fam)))
+		return msg_refuse(f, "EINVAL", "bad %s '%.64s'", key, s);
+	return true;
 }
 
 bool msg_counter(const struct msg *m, struct msg_fail *f, const char *key)
 {
-	const char *s;
-	size_t n;
-	bool ok;
+	const char *s = msg_get(m, key);
+	size_t n = s ? strlen(s) : 0;
 
-	if (!value_of(m, f, key, false, &s, &ok))
-		return ok;
-	n = strlen(s);
-	return (n && n <= 20 && strspn(s, "0123456789") == n) ||
-	       msg_refuse(f, "EINVAL", "bad %s", key);
+	if (s && (!n || n > 20 || strspn(s, "0123456789") != n))
+		return msg_refuse(f, "EINVAL", "bad %s", key);
+	return true;
 }
 
 bool msg_list(const struct msg *m, struct msg_fail *f, const char *key, int max,
 	      bool (*valid)(const char *item))
 {
-	const char *s, *p;
+	const char *s = msg_get(m, key), *p = s;
 	int n = 0;
-	bool ok;
 
-	if (!value_of(m, f, key, false, &s, &ok))
-		return ok;
-	for (p = s;; p++) {
+	if (!s)
+		return true;
+	for (;;) {
 		const char *end = strchr(p, ',');
 		size_t len = end ? (size_t)(end - p) : strlen(p);
 		char item[300];
@@ -241,7 +247,7 @@ bool msg_list(const struct msg *m, struct msg_fail *f, const char *key, int max,
 			return msg_refuse(f, "EINVAL", "bad %s '%.64s'", key, item);
 		if (!end)
 			return true;
-		p = end;
+		p = end + 1;
 	}
 }
 

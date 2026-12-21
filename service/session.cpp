@@ -436,32 +436,39 @@ void Session::auth_clear_locked()
 	auth_challenge_.clear();
 }
 
-// uvpn's notices
-void Session::notice_locked(const Msg &m)
+// @key's value in a notice helper.c checked; "" if it is missing
+static std::string field(const struct msg &m, const char *key)
 {
-	std::string op = m.get("op"), name = m.get("name");
+	const char *v = msg_get(&m, key);
+	return v ? v : "";
+}
+
+// uvpn's notices
+void Session::notice_locked(const struct msg &m)
+{
+	std::string op = field(m, "op"), name = field(m, "name");
 	if (op == "notice-peer") {
 		// the peer that waits for the user got through, or gave up
-		std::string peer = m.get("peer"), state = m.get("state");
+		std::string peer = field(m, "peer"), state = field(m, "state");
 		if (state != "connecting" && state != "waiting" &&
 		    peer == (auth_peer_.empty() ? auth_name_ : auth_peer_))
 			auth_clear_locked();
 		peer_locked(m);
 	} else if (op == "notice-stats") {
-		Peer *p = find_peer_locked(m.get("peer"));
-		if (p && !m.get("peer").empty()) {
-			p->rx = m.get("rx-bytes").empty() ? "0" : m.get("rx-bytes");
-			p->tx = m.get("tx-bytes").empty() ? "0" : m.get("tx-bytes");
+		Peer *p = find_peer_locked(field(m, "peer"));
+		if (p && !field(m, "peer").empty()) {
+			p->rx = field(m, "rx-bytes").empty() ? "0" : field(m, "rx-bytes");
+			p->tx = field(m, "tx-bytes").empty() ? "0" : field(m, "tx-bytes");
 			p->stats_at = GetTickCount64();
 		}
 	} else if (op == "notice-auth-pending") {
 		// for the GUI, which shows each new one (auth_seq_) once
 		auth_name_ = name;
-		auth_peer_ = m.get("peer");
-		auth_url_ = m.get("url");
-		auth_challenge_ = auth_url_.empty() ? m.get("challenge") : "";
-		auth_echo_ = m.get("echo") == "1";
-		unsigned long secs = strtoul(m.get("timeout").c_str(), nullptr, 10);
+		auth_peer_ = field(m, "peer");
+		auth_url_ = field(m, "url");
+		auth_challenge_ = auth_url_.empty() ? field(m, "challenge") : "";
+		auth_echo_ = field(m, "echo") == "1";
+		unsigned long secs = strtoul(field(m, "timeout").c_str(), nullptr, 10);
 		auth_until_ = GetTickCount64() + (secs ? secs : 300) * 1000ULL;
 		auth_seq_++;
 		append_locked("uvpn-service: " + name + " needs authentication" +
@@ -477,9 +484,9 @@ Session::Peer *Session::find_peer_locked(const std::string &name)
 	return nullptr;
 }
 
-void Session::peer_locked(const Msg &m)
+void Session::peer_locked(const struct msg &m)
 {
-	std::string name = m.get("peer"), state = m.get("state");
+	std::string name = field(m, "peer"), state = field(m, "state");
 	Peer *p = find_peer_locked(name);
 	if (state == "removed") {
 		if (p) {
@@ -502,27 +509,27 @@ void Session::peer_locked(const Msg &m)
 		peers_.push_back(Peer{name});
 		p = &peers_.back();
 	}
-	bool changed = p->state != state || p->remote != m.get("remote");
+	bool changed = p->state != state || p->remote != field(m, "remote");
 	if (state != "up")
 		p->up_at = 0;
 	else if (p->state != "up")
 		p->up_at = GetTickCount64();
-	p->kind = m.get("kind");
+	p->kind = field(m, "kind");
 	p->state = state;
-	p->remote = m.get("remote");
-	p->proto = m.get("proto");
-	p->addr = m.get("addr");
-	p->vpn4 = m.get("vpn4");
-	p->vpn6 = m.get("vpn6");
+	p->remote = field(m, "remote");
+	p->proto = field(m, "proto");
+	p->addr = field(m, "addr");
+	p->vpn4 = field(m, "vpn4");
+	p->vpn6 = field(m, "vpn6");
 	// either family's: the status keeps one flag
-	p->redirect = m.get("redirect4") == "1" || m.get("redirect6") == "1" ? "1" : "";
-	p->dns = m.get("dns");
-	p->domains = m.get("domains");
-	p->routes = m.get("routes");
+	p->redirect = field(m, "redirect4") == "1" || field(m, "redirect6") == "1" ? "1" : "";
+	p->dns = field(m, "dns");
+	p->domains = field(m, "domains");
+	p->routes = field(m, "routes");
 	// uvpn always plans the next attempt: retry=0 means it is due now (a
 	// peer whose name lookup runs is connecting)
-	bool has_retry = state == "down" && !m.get("retry").empty();
-	unsigned long retry = strtoul(m.get("retry").c_str(), nullptr, 10);
+	bool has_retry = state == "down" && !field(m, "retry").empty();
+	unsigned long retry = strtoul(field(m, "retry").c_str(), nullptr, 10);
 	p->retry_at = has_retry ? GetTickCount64() + retry * 1000ULL : 0;
 	if (state != "up") {
 		p->rx = p->tx = "0";
@@ -622,8 +629,8 @@ void Session::log_slow_locked(uint64_t ms)
 void Session::channel(HANDLE chan, uint64_t epoch)
 {
 	std::unique_ptr<helper> h(new helper); // large: the request and a net-set
-	helper_init(h.get(), &net_, [](void *self, const char *m, size_t n) {
-		static_cast<Session *>(self)->notice_locked(Msg::decode(std::string(m, n)));
+	helper_init(h.get(), &net_, [](void *self, const struct msg *m) {
+		static_cast<Session *>(self)->notice_locked(*m);
 	}, this);
 	std::vector<char> buf(CHAN_MAX);
 	char out[4096];
@@ -639,15 +646,13 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 		std::lock_guard<std::mutex> l(mu_);
 		if (epoch_ != epoch)
 			break;
-		Msg req = Msg::decode(std::string(buf.data(), n));
 		ULONGLONG t0 = GetTickCount64();
-		helper_handle(h.get(), buf.data(), n, out, sizeof(out));
-		Msg reply = Msg::decode(out);
-		if (req.get("op") == "net-set")
+		const char *refused = helper_handle(h.get(), buf.data(), n, out, sizeof(out));
+		if (!strcmp(h->op, "net-set"))
 			log_slow_locked(GetTickCount64() - t0);
-		if (reply.get("status") != "ok" && ++refused_ <= MAX_REFUSALS_LOGGED)
-			append_locked("uvpn-service: refused " + req.get("op").substr(0, 32) + ": " +
-				      reply.get("message").substr(0, 200) +
+		if (refused && ++refused_ <= MAX_REFUSALS_LOGGED)
+			append_locked(std::string("uvpn-service: refused ") + h->op + ": " +
+				      std::string(refused).substr(0, 200) +
 				      (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)"
 								       : ""));
 		send_locked(out);
@@ -753,10 +758,10 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 		peers_key = k;
 		std::lock_guard<std::mutex> l(mu_);
 		if (epoch_ == epoch) {
-			netcfg_rdp_peer p[NETCFG_MAX_RDP];
+			plan_rdp_peer p[PLAN_MAX_RDP];
 			int np = 0;
 			for (auto &x : peers)
-				if (np < NETCFG_MAX_RDP)
+				if (np < PLAN_MAX_RDP)
 					p[np++] = {x.remote, x.local};
 			netcfg_set_rdp(&net_, p, np);
 		}
