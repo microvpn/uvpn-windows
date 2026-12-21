@@ -63,7 +63,7 @@ const char *Session::name(State s)
 void Session::init()
 {
 	std::lock_guard<std::mutex> l(mu_);
-	net_.wipe_stale(setup::adapter_guid());
+	netcfg_wipe_stale(&net_, setup::adapter_guid().c_str());
 	// a provider's profile, its keys, left by a crash
 	DeleteFileW(managed_conf().c_str());
 	if (!watch_.start())
@@ -80,7 +80,7 @@ Msg Session::status(const Caller &c)
 	m.set("state", name(state_)).set("active", active_);
 	if (state_ == State::connected && connected_at_)
 		m.set("uptime", std::to_string((now - connected_at_) / 1000));
-	if (net_.dns_blocked())
+	if (net_.dns_block)
 		m.set("dns-block", "1");
 	if (may_locked(c) && auth_pending_locked()) {
 		m.set("auth", std::to_string(auth_seq_)).set("auth-name", auth_name_);
@@ -234,8 +234,8 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	// The adapter is ours now: clear it (another VPN client may have
 	// used it) before uvpn configures it
 	t0 = GetTickCount64();
-	net_.begin(guid);
-	watch_.ignore(net_.luid());
+	netcfg_begin(&net_, guid.c_str());
+	watch_.ignore(net_.luid);
 	ULONGLONG t_net = GetTickCount64() - t0;
 	u.resume();
 	started_ = GetTickCount64();
@@ -584,7 +584,7 @@ void Session::network_changed()
 {
 	std::lock_guard<std::mutex> l(mu_);
 	if (state_ != State::disconnected)
-		net_.network_changed(); // logs what it moves
+		netcfg_network_changed(&net_); // logs what it moves
 }
 
 // The session is over: uvpn has exited.  Undo everything done for it.
@@ -596,7 +596,7 @@ void Session::end_locked()
 	if (uvpn_.chan)
 		CancelIoEx(uvpn_.chan, nullptr); // the channel thread closes it
 	uvpn_ = Uvpn{};
-	net_.end();
+	netcfg_end(&net_);
 	peers_.clear();
 	auth_clear_locked();
 	state_ = State::disconnected;
@@ -608,23 +608,12 @@ void Session::end_locked()
 	ended_seq_ = next_seq_;
 }
 
-// What a net-set changed, on one line, and how long it took: uvpn waits
-// only so long for the answer (10 s)
-void Session::log_steps_locked(const Helper &helper, uint64_t ms)
+// netcfg logs each change; a slow net-set is worth a line of its own:
+// uvpn waits only so long for the answer (10 s)
+void Session::log_slow_locked(uint64_t ms)
 {
-	const auto &steps = helper.steps();
-	if (steps.empty() && ms < 1000)
-		return;
-	std::string line = "uvpn-service: network settings";
-	size_t shown = 0;
-	for (auto &s : steps) {
-		if (shown == 12) {
-			line += " and " + std::to_string(steps.size() - shown) + " more";
-			break;
-		}
-		line += (shown++ ? ", " : ": ") + s;
-	}
-	append_locked(line + " in " + std::to_string(ms) + " ms");
+	if (ms >= 1000)
+		append_locked("uvpn-service: network settings took " + std::to_string(ms) + " ms");
 }
 
 // Serve uvpn's requests until the channel closes
@@ -648,7 +637,7 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 		ULONGLONG t0 = GetTickCount64();
 		Msg reply = helper.handle(req);
 		if (req.get("op") == "net-set")
-			log_steps_locked(helper, GetTickCount64() - t0);
+			log_slow_locked(GetTickCount64() - t0);
 		if (reply.get("status") != "ok" && ++refused_ <= MAX_REFUSALS_LOGGED)
 			append_locked("uvpn-service: refused " + req.get("op").substr(0, 32) + ": " +
 				      reply.get("message").substr(0, 200) +
@@ -665,7 +654,7 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 		if (epoch_ == epoch) {
 			ULONGLONG t0 = GetTickCount64();
 			helper.clear(); // what net-set put in force
-			log_steps_locked(helper, GetTickCount64() - t0);
+			log_slow_locked(GetTickCount64() - t0);
 		}
 		if (uvpn_.chan == chan)
 			uvpn_.chan = nullptr; // no more sends; the handle is ours to close
@@ -756,8 +745,14 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 			continue;
 		peers_key = k;
 		std::lock_guard<std::mutex> l(mu_);
-		if (epoch_ == epoch)
-			net_.rdp(peers);
+		if (epoch_ == epoch) {
+			netcfg_rdp_peer p[NETCFG_MAX_RDP];
+			int np = 0;
+			for (auto &x : peers)
+				if (np < NETCFG_MAX_RDP)
+					p[np++] = {x.remote, x.local};
+			netcfg_set_rdp(&net_, p, np);
+		}
 	}
 
 	std::unique_lock<std::mutex> l(mu_);

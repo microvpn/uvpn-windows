@@ -67,7 +67,7 @@ std::vector<Peer> pick(const std::vector<Conn> &conns, USHORT port, DWORD pid)
 			continue;
 		bool seen = false;
 		for (auto &p : v)
-			seen |= wayout::same_addr(p.remote, c.remote);
+			seen |= wayout_same_addr(&p.remote, &c.remote);
 		if (!seen && v.size() < MAX_PEERS)
 			v.push_back({c.remote, c.local});
 	}

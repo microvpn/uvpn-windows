@@ -95,11 +95,12 @@ phost_dep = dependency('uvpn-phost')
 executable('uvpn-service',
   'service/main.cpp', 'service/session.cpp', 'service/launch.cpp',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
-  'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.cpp',
-  'service/helper.cpp', 'service/wfp.cpp', 'service/netwatch.cpp', 'service/wayout.cpp',
+  'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.c',
+  'service/helper.cpp', 'service/wfp.c', 'service/netwatch.cpp', 'service/wayout.c',
   'service/provider.cpp', 'service/disk.cpp', 'service/seat.cpp', 'service/rdp.cpp',
   service_res,
   include_directories : common_inc,
+  c_args              : win_args,
   cpp_args            : win_args,
   dependencies        : [cpp.find_library('setupapi'), cpp.find_library('newdev'),
                          cpp.find_library('cfgmgr32'), cpp.find_library('advapi32'),
@@ -110,14 +111,15 @@ executable('uvpn-service',
                          cpp.find_library('wbemuuid'), netset_dep, phost_dep],
   install             : true)
 
-# The service's unit tests: Helper (with a stand-in for NetConfig), profiles,
-# the message format, the way out to a server, the network watcher and the
+# The service's unit tests: Helper (with test/fake_netcfg.c linked in place
+# of netcfg.c), profiles, the message format, the network watcher and the
 # disk encryption read
 test('service', executable('uvpn-service-test',
-  'test/service_test.cpp', 'service/helper.cpp', 'service/profiles.cpp',
-  'service/wayout.cpp', 'service/netwatch.cpp', 'service/disk.cpp', 'service/seat.cpp',
-  'service/rdp.cpp',
+  'test/service_test.cpp', 'test/fake_netcfg.c', 'service/helper.cpp',
+  'service/profiles.cpp', 'service/wayout.c', 'service/netwatch.cpp', 'service/disk.cpp',
+  'service/seat.cpp', 'service/rdp.cpp',
   include_directories : [common_inc, include_directories('service')],
+  c_args              : win_args,
   # uvpn's own list of options that name a file, which check_profile()
   # must refuse too
   cpp_args            : win_args + ['-DUVPN_CONFIG_C="' + (meson.current_source_dir() /
@@ -127,6 +129,13 @@ test('service', executable('uvpn-service-test',
                          cpp.find_library('iphlpapi'), cpp.find_library('oleaut32'),
                          cpp.find_library('wbemuuid'), cpp.find_library('wtsapi32'),
                          netset_dep]))
+
+# The way out to a server, from route tables made up in the test
+test('wayout', executable('uvpn-wayout-test',
+  'test/wayout_test.c', 'service/wayout.c',
+  include_directories : include_directories('service'),
+  c_args              : win_args,
+  dependencies        : [cc.find_library('ws2_32')]))
 
 # The GUI's model (the status parsed, rates, peaks, the graph) and what it
 # says of it, with the cases of uvpn's status contract (its docs/STATUS.md)
