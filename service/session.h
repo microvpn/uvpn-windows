@@ -26,6 +26,7 @@
 
 #include "caller.h"
 #include "launch.h"
+#include "msg.h"
 #include "netcfg.h"
 #include "netwatch.h"
 #include "proto.h"
@@ -115,10 +116,10 @@ private:
 	void log_slow_locked(uint64_t ms);
 	bool auth_pending_locked();
 	void auth_clear_locked();
-	void notice_locked(const proto::Msg &m);
+	void notice_locked(const struct msg &m);
 	Peer *find_peer_locked(const std::string &name);
 	void peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const;
-	void peer_locked(const proto::Msg &m);
+	void peer_locked(const struct msg &m);
 	void update_state_locked();
 	bool any_up_locked() const;
 	void send_locked(const std::string &msg);

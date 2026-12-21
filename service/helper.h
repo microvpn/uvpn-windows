@@ -31,8 +31,9 @@ extern "C" {
 
 #define HELPER_VERSION 3
 
-/* A notice that passed the checks, as uvpn sent it */
-typedef void (*helper_notice_fn)(void *ctx, const char *msg, size_t len);
+/* A notice that passed the checks: read its fields with msg_get(), so
+ * what is read is what was checked */
+typedef void (*helper_notice_fn)(void *ctx, const struct msg *m);
 
 struct helper {
 	struct netcfg *net;
@@ -41,13 +42,17 @@ struct helper {
 	bool hello;
 
 	struct msg req;		 /* the request being handled */
+	const char *op;		 /* its op, one of ours, or "request" */
+	struct msg_fail fail;	 /* why it was refused */
 	struct uvpn_netset want; /* a net-set's, while it is checked */
 };
 
 void helper_init(struct helper *h, struct netcfg *net, helper_notice_fn notice, void *ctx);
 
-/* One request, @req: the reply into @reply, NUL-terminated */
-void helper_handle(struct helper *h, const char *req, size_t len, char *reply, size_t reply_len);
+/* One request, @req: the reply into @reply, NUL-terminated.  NULL if it
+ * was carried out, else why it was refused (h->op names what was) */
+const char *helper_handle(struct helper *h, const char *req, size_t len, char *reply,
+			  size_t reply_len);
 
 /* The channel closed: nothing of the set stays in force */
 void helper_clear(struct helper *h);

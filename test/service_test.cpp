@@ -67,7 +67,7 @@ int g_failed, g_checks;
 
 struct Rig {
 	netcfg net = {};
-	std::vector<Msg> notices;
+	std::vector<std::string> notices; // their ops
 	std::unique_ptr<helper> h{new helper};
 	int id = 0;
 
@@ -95,8 +95,8 @@ struct Rig {
 	}
 	Rig(bool hello = true)
 	{
-		helper_init(h.get(), &net, [](void *self, const char *m, size_t n) {
-			static_cast<Rig *>(self)->notices.push_back(Msg::decode(std::string(m, n)));
+		helper_init(h.get(), &net, [](void *self, const struct msg *m) {
+			static_cast<Rig *>(self)->notices.push_back(msg_get(m, "op"));
 		}, this);
 		net.active = true;
 		fake_applied = 0;
@@ -177,6 +177,13 @@ void test_helper_basics()
 		Msg m = r.handle("id=9\nop=frob\rstatus=ok\n");
 		CHECK_EQ(m.get("status"), "error");
 		CHECK(m.all("status").size() == 1);
+		// what is refused is named for the log by our name for it, and the
+		// reason carries no control bytes
+		CHECK_EQ(r.handle("id=10\nop=\x1b[2Jx\n").get("message"), "unknown op ' [2Jx'");
+		CHECK_EQ(r.handle("id=12\nop=\xff\xfe\n").get("message"), "unknown op '  '");
+		CHECK_EQ(std::string(r.h->op), "request");
+		r.handle("id=11\nop=notice-stats\n");
+		CHECK_EQ(std::string(r.h->op), "notice-stats");
 		// no session: nothing to act on
 		r.net.active = false;
 		CHECK_EQ(r.run("op=net-set\n"), "EIO");
@@ -231,7 +238,7 @@ void test_netset_partial()
 	CHECK_EQ(m.get("status"), "error");
 	CHECK_EQ(m.get("errno"), "EIO");
 	CHECK_EQ(m.get("message"), "DNS 10.8.0.1 for all names: Access is denied (5) "
-				   "(applied in part, nothing removed)");
+				   "(applied in part)");
 }
 
 void test_helper_notices()
@@ -268,7 +275,22 @@ void test_helper_notices()
 		 "EINVAL");
 	CHECK_EQ(r.run("op=notice-peer\npeer=a\nkind=server\nstate=up\nroutes=10.9.0.0/33\n"),
 		 "EINVAL");
+	// an empty list is refused: uvpn leaves the key out
+	CHECK_EQ(r.run("op=notice-peer\npeer=a\nkind=server\nstate=up\ndns=\n"), "EINVAL");
+	// what a sign-in shows the user
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nurl=https://a.example/x y\n"), "EINVAL");
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nurl=" + std::string(2049, 'u') + "\n"),
+		 "EINVAL");
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nchallenge=PIN\r\x1b[2J\n"), "EINVAL");
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nchallenge=" + std::string(513, 'c') + "\n"),
+		 "EINVAL");
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nchallenge=x\necho=yes\n"), "EINVAL");
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nurl=https://a.example\ntimeout=-1\n"),
+		 "EINVAL");
 	CHECK(r.notices.empty()); // the refused ones go nowhere
+	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\nchallenge=Enter your PIN\necho=0\n"),
+		 "ok");
+	r.notices.clear();
 
 	CHECK_EQ(r.run("op=notice-auth-pending\nname=a\npeer=a\nurl=https://a.example\n"
 		       "timeout=60\n"),
@@ -279,7 +301,7 @@ void test_helper_notices()
 		       "redirect4=1\nredirect6=0\ndns=10.8.0.1,fd00::1\ndomains=corp.example,lab.example\n"
 		       "routes=10.9.0.0/16,fd01::/64\n"),
 		 "ok");
-	CHECK_EQ(r.notices.size() == 3 ? r.notices[2].get("op") : "", "notice-peer");
+	CHECK_EQ(r.notices.size() == 3 ? r.notices[2] : "", "notice-peer");
 	// notices change nothing on the system
 	CHECK(fake_applied == 0);
 }

@@ -32,51 +32,67 @@ void helper_init(struct helper *h, struct netcfg *net, helper_notice_fn notice, 
 	h->notice_ctx = ctx;
 }
 
-void helper_handle(struct helper *h, const char *req, size_t len, char *reply, size_t reply_len)
+/* @op as one of ours, for the log; "request" if it is none */
+static const char *op_name(const char *op)
+{
+	static const char *const ops[] = {"hello", "net-set", "notice-auth-pending",
+					  "notice-stats", "notice-peer"};
+
+	for (size_t i = 0; i < sizeof(ops) / sizeof(ops[0]); i++)
+		if (!strcmp(op, ops[i]))
+			return ops[i];
+	return "request";
+}
+
+const char *helper_handle(struct helper *h, const char *req, size_t len, char *reply,
+			  size_t reply_len)
 {
 	const struct msg *m = &h->req;
-	struct msg_fail f = {0};
+	struct msg_fail *f = &h->fail;
 	char extra[512] = "", id[40]; /* extra: an answer's own fields */
 	const char *op, *bad = msg_parse(&h->req, req, len);
 	size_t at = 0;
 	long n;
 
+	memset(f, 0, sizeof(*f));
 	op = msg_get(m, "op") ? msg_get(m, "op") : "";
+	h->op = op_name(op);
 	snprintf(id, sizeof(id), "%s", msg_get(m, "id") ? msg_get(m, "id") : "");
 
 	if (bad)
-		msg_refuse(&f, "EINVAL", "%s", bad);
+		msg_refuse(f, "EINVAL", "%s", bad);
 	else if (!msg_int(id, 0, 999999, &n))
-		msg_refuse(&f, "EINVAL", "bad id '%.32s'", id);
+		msg_refuse(f, "EINVAL", "bad id '%.32s'", id);
 	else if (!h->net->active)
-		msg_refuse(&f, "EIO", "no session");
+		msg_refuse(f, "EIO", "no session");
 	else if (!h->hello && strcmp(op, "hello"))
-		msg_refuse(&f, "EINVAL", "hello first");
+		msg_refuse(f, "EINVAL", "hello first");
 	else if (!strcmp(op, "hello"))
-		hello(h, &f, extra, sizeof(extra));
+		hello(h, f, extra, sizeof(extra));
 	else if (!strcmp(op, "net-set"))
-		net_set(h, &f, extra, sizeof(extra));
+		net_set(h, f, extra, sizeof(extra));
 	else if (!strcmp(op, "notice-auth-pending"))
-		notice_auth_pending(m, &f);
+		notice_auth_pending(m, f);
 	else if (!strcmp(op, "notice-stats"))
-		notice_stats(m, &f);
+		notice_stats(m, f);
 	else if (!strcmp(op, "notice-peer"))
-		notice_peer(m, &f);
+		notice_peer(m, f);
 	else
-		msg_refuse(&f, "EINVAL", "unknown op '%.32s'", op);
+		msg_refuse(f, "EINVAL", "unknown op '%.32s'", op);
 
-	/* passed on as uvpn sent it, once checked */
-	if (!f.err && !strncmp(op, "notice-", 7))
-		h->notice(h->notice_ctx, req, len);
+	/* passed on once checked */
+	if (!f->err && !strncmp(op, "notice-", 7))
+		h->notice(h->notice_ctx, m);
 
-	msg_one_line(id);
-	msg_one_line(f.text);
+	msg_clean(id);
+	msg_clean(f->text);
 	msg_put(reply, reply_len, &at, "id=%s\n", id);
-	if (f.err)
-		msg_put(reply, reply_len, &at, "status=error\nerrno=%s\nmessage=%s\n", f.err,
-			f.text);
-	else
+	if (!f->err) {
 		msg_put(reply, reply_len, &at, "status=ok\n%s", extra);
+		return NULL;
+	}
+	msg_put(reply, reply_len, &at, "status=error\nerrno=%s\nmessage=%s\n", f->err, f->text);
+	return f->text;
 }
 
 void helper_clear(struct helper *h)
@@ -104,7 +120,7 @@ static bool hello(struct helper *h, struct msg_fail *f, char *out, size_t len)
 				  HELPER_VERSION);
 	h->hello = true;
 	netcfg_ifinfo(h->net, ifname, sizeof(ifname), &ifindex, &mtu);
-	msg_one_line(ifname);
+	msg_clean(ifname);
 	msg_put(out, len, &at, "version=%d\nifname=%s\nifindex=%lu\nmtu=%lu\n", HELPER_VERSION,
 		ifname, ifindex, mtu);
 	return true;
@@ -134,7 +150,7 @@ static bool net_set(struct helper *h, struct msg_fail *f, char *out, size_t len)
 		return msg_refuse(f, "EINVAL", "%s", err);
 	n = netcfg_apply(h->net, &h->want, err, sizeof(err));
 	if (n < 0)
-		return msg_refuse(f, "EIO", "%s (applied in part, nothing removed)", err);
+		return msg_refuse(f, "EIO", "%s (applied in part)", err);
 	msg_put(out, len, &at, "changed=%d\n", n);
 	return true;
 }
@@ -142,8 +158,13 @@ static bool net_set(struct helper *h, struct msg_fail *f, char *out, size_t len)
 /* uvpn asks the user to sign in: a URL to open or a challenge */
 static bool notice_auth_pending(const struct msg *m, struct msg_fail *f)
 {
+	long v;
+
 	return msg_keys(m, f, "name url challenge echo timeout peer") &&
-	       msg_label(m, f, "name", 128, true) && msg_label(m, f, "peer", 128, false);
+	       msg_label(m, f, "name", 128, true) && msg_label(m, f, "peer", 128, false) &&
+	       msg_label(m, f, "url", 2048, false) && msg_text(m, f, "challenge", 512) &&
+	       msg_word(m, f, "echo", "0 1", false) &&
+	       msg_num(m, f, "timeout", 0, 999999, &v, false);
 }
 
 /* A peer's counters: there is no total */

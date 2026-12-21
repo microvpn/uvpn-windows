@@ -11,6 +11,8 @@
  *      redirect is two /1 routes), an NRPT rule per DNS record, the DNS
  *      block (wfp.h)
  *   3. remove what is there but not wanted, as the system lists it
+ *   4. the routes again: an address removed takes the route Windows made
+ *      for its subnet, which may be one of the set's
  *
  * A failed add stops at 2: the tunnel has too much rather than too little,
  * and uvpn sends the set again.  What is in force is what Windows lists:
@@ -38,18 +40,17 @@
 #include <stddef.h>
 
 #include "netset.h"
+#include "plan.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#define NETCFG_MAX_RDP	  16
-#define NETCFG_MAX_KEPT	  (NETSET_MAX_BYPASS + NETCFG_MAX_RDP)
-#define NETCFG_MAX_ROUTES (NETSET_MAX_ROUTE + 4)
-
-struct netcfg_rdp_peer {
-	SOCKADDR_INET remote, local;
-};
+/* host routes: a new set's go in before the last set's go.  After sets
+ * that failed nothing is dropped, so a uvpn that sends failing sets with
+ * other servers each time can fill it: then a server is not kept out, and
+ * that is logged. */
+#define NETCFG_MAX_BYPASS (2 * PLAN_MAX_KEPT)
 
 typedef void (*netcfg_log_fn)(void *ctx, const char *line);
 
@@ -63,22 +64,27 @@ struct netcfg {
 
 	/* the last net-set, and the routes it puts on the adapter (its
 	 * routes and its redirects' halves): applied again when the network
-	 * or the Remote Desktop peers change */
+	 * or the Remote Desktop peers change.  partial: its adds failed part
+	 * way, so what the set before needs may still be in use. */
 	struct uvpn_netset want;
-	struct netset_route routes[NETCFG_MAX_ROUTES];
+	struct netset_route routes[PLAN_MAX_ROUTES];
 	int nroutes;
+	bool partial;
 
-	struct netcfg_rdp_peer rdp[NETCFG_MAX_RDP];
+	struct plan_rdp_peer rdp[PLAN_MAX_RDP];
 	int nrdp;
 
 	/* our host routes outside the tunnel */
-	MIB_IPFORWARD_ROW2 bypass[NETCFG_MAX_KEPT];
+	MIB_IPFORWARD_ROW2 bypass[NETCFG_MAX_BYPASS];
 	int nbypass;
 
 	/* the WFP session of the DNS block; NULL: off */
 	HANDLE dns_block;
 
-	/* what the last netcfg_apply() changed, each logged */
+	/* what netcfg_apply() changed on the adapter, in the DNS rules and
+	 * the DNS block, each logged (a change of network adds to it until the
+	 * next apply).  The host routes outside the tunnel are logged, not
+	 * counted. */
 	int nchanges;
 };
 
@@ -97,9 +103,10 @@ bool netcfg_begin(struct netcfg *n, const wchar_t *guid);
 int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t errlen);
 
 /* The Remote Desktop peers now */
-void netcfg_set_rdp(struct netcfg *n, const struct netcfg_rdp_peer *peers, int npeers);
+void netcfg_set_rdp(struct netcfg *n, const struct plan_rdp_peer *peers, int npeers);
 
-/* The system's network changed: each host route follows the way out */
+/* The system's network changed: each host route follows the way out,
+ * and the DNS rules are put back where a policy refresh took them */
 void netcfg_network_changed(struct netcfg *n);
 
 /* The session is over: remove everything */

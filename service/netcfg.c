@@ -19,6 +19,7 @@
 
 #include "netcfg.h"
 #include "nrpt.h"
+#include "plan.h"
 #include "wayout.h"
 #include "wfp.h"
 
@@ -32,16 +33,20 @@
 #define REG_KEY	   L"SOFTWARE\\uvpn"
 #define REG_BYPASS L"BypassRoutes"
 
-static void routes_of(struct netcfg *n, const struct uvpn_netset *want);
+static void say(struct netcfg *n, const char *fmt, ...);
 static void keep_out(struct netcfg *n);
-static int ensure_addrs(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len);
-static int ensure_routes(struct netcfg *n, char *err, size_t len);
-static int ensure_dns(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len);
+static int ensure_addrs(struct netcfg *n, const struct netset_addr *addrs, int naddrs, char *err,
+			size_t len);
+static int ensure_routes(struct netcfg *n, const struct netset_route *routes, int nroutes,
+			 char *err, size_t len);
+static int ensure_dns(struct netcfg *n, bool gpo, const struct netset_dns *dns, int ndns,
+		      char *err, size_t len);
 static int ensure_dns_block(struct netcfg *n, bool on, char *err, size_t len);
 static void remove_dns_block(struct netcfg *n);
-static void remove_extra_dns(struct netcfg *n, const struct netset_dns *keep, int nkeep);
-static void remove_extra_routes(struct netcfg *n);
-static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *addrs, int naddrs);
+static void remove_extra_dns(struct netcfg *n, bool gpo, const struct netset_dns *keep,
+			     int nkeep);
+static void remove_extra_routes(struct netcfg *n, const struct netset_route *keep, int nkeep);
+static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *keep, int nkeep);
 static void drop_unneeded_bypass(struct netcfg *n);
 static void log_redirects(struct netcfg *n, const bool before[2]);
 
@@ -52,6 +57,7 @@ static void log_redirects(struct netcfg *n, const bool before[2]);
 int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t errlen)
 {
 	bool redirected[2] = {false, false};
+	bool gpo = nrpt_gpo(); /* asked once, so the DNS steps agree */
 
 	n->nchanges = 0;
 	if (!n->active) {
@@ -62,9 +68,11 @@ int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, si
 		redirected[n->want.redirect[i].fam == AF_INET6] = true;
 
 	/* What to keep in force: the set, and the routes it puts on the
-	 * adapter (a redirect is two /1 routes) */
+	 * adapter (a redirect is two /1 routes).  Until the adds are
+	 * through, the last set is in force in part. */
 	n->want = *want;
-	routes_of(n, want);
+	n->nroutes = plan_routes(want, n->routes);
+	n->partial = true;
 
 	/* 1. The servers outside the tunnel first: the routes below would
 	 * take them in */
@@ -73,35 +81,55 @@ int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *err, si
 	/* 2. Add what is missing.  A failure stops here, nothing removed:
 	 * too much in the tunnel, never too little, and uvpn sends the set
 	 * again */
-	if (ensure_addrs(n, want, err, errlen) < 0 || ensure_routes(n, err, errlen) < 0 ||
-	    ensure_dns(n, want, err, errlen) < 0 ||
+	if (ensure_addrs(n, want->addr, want->naddr, err, errlen) < 0 ||
+	    ensure_routes(n, n->routes, n->nroutes, err, errlen) < 0 ||
+	    ensure_dns(n, gpo, want->dns, want->ndns, err, errlen) < 0 ||
 	    ensure_dns_block(n, want->dns_block, err, errlen) < 0)
 		return -1;
+	n->partial = false;
 
 	/* 3. Remove what is there but not wanted */
 	if (!want->dns_block)
 		remove_dns_block(n);
-	remove_extra_dns(n, want->dns, want->ndns);
-	remove_extra_routes(n);
+	remove_extra_dns(n, gpo, want->dns, want->ndns);
+	remove_extra_routes(n, n->routes, n->nroutes);
 	remove_extra_addrs(n, want->addr, want->naddr);
 	drop_unneeded_bypass(n);
+
+	/* 4. An address removed takes the route Windows made for its subnet,
+	 * which a route of the set may be: it goes in again */
+	if (ensure_routes(n, n->routes, n->nroutes, err, errlen) < 0)
+		return -1;
 
 	log_redirects(n, redirected);
 	return n->nchanges;
 }
 
-void netcfg_set_rdp(struct netcfg *n, const struct netcfg_rdp_peer *peers, int npeers)
+void netcfg_set_rdp(struct netcfg *n, const struct plan_rdp_peer *peers, int npeers)
 {
-	n->nrdp = npeers < NETCFG_MAX_RDP ? npeers : NETCFG_MAX_RDP;
+	n->nrdp = npeers < PLAN_MAX_RDP ? npeers : PLAN_MAX_RDP;
 	memcpy(n->rdp, peers, n->nrdp * sizeof(*peers));
 	netcfg_network_changed(n);
 }
 
 void netcfg_network_changed(struct netcfg *n)
 {
+	char err[512];
+	bool gpo;
+
 	if (!n->active)
 		return;
+	gpo = nrpt_gpo();
 	keep_out(n);
+	/* the DNS rules too: a policy refresh drops ours from the group
+	 * policy key, and the key come or gone puts the other one in force */
+	if (ensure_dns(n, gpo, n->want.dns, n->want.ndns, err, sizeof(err)) < 0)
+		say(n, "failed: %s", err);
+	/* after a set that failed part way, what the last one needs may
+	 * still be in use: it stays until uvpn sends the set again */
+	if (n->partial)
+		return;
+	remove_extra_dns(n, gpo, n->want.dns, n->want.ndns);
 	drop_unneeded_bypass(n);
 }
 
@@ -133,7 +161,8 @@ static const char *win_error(DWORD e, char *buf, size_t len)
 	return buf;
 }
 
-/* A change: logged, and counted for netcfg_apply() */
+/* A change: logged, and counted for netcfg_apply().  The host routes
+ * outside the tunnel are said, not counted: they follow the network. */
 #define changed(n, ...) ((n)->nchanges++, say((n), __VA_ARGS__))
 
 /* What failed, in @err: -1 */
@@ -147,19 +176,6 @@ static int failed(DWORD e, char *err, size_t len, const char *fmt, ...)
 	va_end(ap);
 	snprintf(err, len, "%s: %s", what, win_error(e, why, sizeof(why)));
 	return -1;
-}
-
-static SOCKADDR_INET sockaddr_of(const struct netset_ip *ip)
-{
-	SOCKADDR_INET a;
-
-	memset(&a, 0, sizeof(a));
-	a.si_family = (ADDRESS_FAMILY)ip->fam;
-	if (ip->fam == AF_INET)
-		memcpy(&a.Ipv4.sin_addr, ip->b, 4);
-	else if (ip->fam == AF_INET6)
-		memcpy(&a.Ipv6.sin6_addr, ip->b, 16);
-	return a;
 }
 
 static const char *str(const SOCKADDR_INET *a, char buf[INET6_ADDRSTRLEN])
@@ -179,11 +195,6 @@ static bool is_unspecified(const SOCKADDR_INET *a)
 	if (a->si_family == AF_INET)
 		return a->Ipv4.sin_addr.s_addr == 0;
 	return a->si_family != AF_INET6 || !memcmp(&a->Ipv6.sin6_addr, zero, 16);
-}
-
-static bool same_ip(const struct netset_ip *a, const struct netset_ip *b)
-{
-	return a->fam == b->fam && !memcmp(a->b, b->b, a->fam == AF_INET ? 4 : 16);
 }
 
 /* ---------------------------------------------------------------------
@@ -231,6 +242,13 @@ static DWORD set_iface(const NET_LUID *luid)
 	return ret;
 }
 
+/* Our addresses and routes on the adapter, all of them */
+static void clear_adapter(struct netcfg *n)
+{
+	remove_extra_routes(n, NULL, 0);
+	remove_extra_addrs(n, NULL, 0);
+}
+
 bool netcfg_begin(struct netcfg *n, const wchar_t *guid)
 {
 	GUID g;
@@ -244,8 +262,7 @@ bool netcfg_begin(struct netcfg *n, const wchar_t *guid)
 
 	/* only one session at a time holds the adapter: anything on it is
 	 * stale (a crashed run, or another VPN client that used it) */
-	remove_extra_routes(n);
-	remove_extra_addrs(n, NULL, 0);
+	clear_adapter(n);
 
 	/* earlier uvpn builds set the servers on the adapter; NRPT does it now */
 	CLSIDFromString(guid, &g);
@@ -292,28 +309,29 @@ void netcfg_ifinfo(const struct netcfg *n, char *name, size_t name_len, unsigned
  * Addresses on the adapter
  */
 
-static int ensure_addrs(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len)
+static int ensure_addrs(struct netcfg *n, const struct netset_addr *addrs, int naddrs, char *err,
+			size_t len)
 {
 	char s[NETSET_ADDRLEN];
 
-	for (int i = 0; i < want->naddr; i++) {
-		const struct netset_addr *a = &want->addr[i];
+	for (int i = 0; i < naddrs; i++) {
+		const struct netset_addr *a = &addrs[i];
 		MIB_UNICASTIPADDRESS_ROW row, cur;
 		DWORD e;
 
 		InitializeUnicastIpAddressEntry(&row);
 		row.InterfaceLuid = n->luid;
-		row.Address = sockaddr_of(&a->ip);
+		row.Address = plan_sockaddr(&a->ip);
 		row.OnLinkPrefixLength = (UINT8)a->prefix;
 		e = CreateUnicastIpAddressEntry(&row);
 		if (e == ERROR_OBJECT_ALREADY_EXISTS) {
-			/* there, maybe with another prefix: then it is replaced */
+			/* there, maybe with another prefix: then that changes */
 			cur = row;
 			if (GetUnicastIpAddressEntry(&cur) == NO_ERROR &&
 			    cur.OnLinkPrefixLength == row.OnLinkPrefixLength)
 				continue;
-			DeleteUnicastIpAddressEntry(&cur);
-			e = CreateUnicastIpAddressEntry(&row);
+			cur.OnLinkPrefixLength = row.OnLinkPrefixLength;
+			e = SetUnicastIpAddressEntry(&cur);
 		}
 		if (e != NO_ERROR)
 			return failed(e, err, len, "address %s/%d", netset_ip_str(&a->ip, s), a->prefix);
@@ -322,7 +340,7 @@ static int ensure_addrs(struct netcfg *n, const struct uvpn_netset *want, char *
 	return 0;
 }
 
-static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *addrs, int naddrs)
+static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *keep, int nkeep)
 {
 	MIB_UNICASTIPADDRESS_TABLE *t;
 	char s[INET6_ADDRSTRLEN];
@@ -336,8 +354,8 @@ static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *addrs
 		if (r->InterfaceLuid.Value != n->luid.Value ||
 		    r->PrefixOrigin != IpPrefixOriginManual)
 			continue;
-		for (int k = 0; k < naddrs; k++) {
-			SOCKADDR_INET a = sockaddr_of(&addrs[k].ip);
+		for (int k = 0; k < nkeep; k++) {
+			SOCKADDR_INET a = plan_sockaddr(&keep[k].ip);
 			wanted |= wayout_same_addr(&a, &r->Address);
 		}
 		if (!wanted && DeleteUnicastIpAddressEntry(r) == NO_ERROR)
@@ -350,40 +368,6 @@ static void remove_extra_addrs(struct netcfg *n, const struct netset_addr *addrs
  * Routes on the adapter
  */
 
-static bool same_route(const struct netset_route *a, const struct netset_route *b)
-{
-	return a->prefix == b->prefix && same_ip(&a->dst, &b->dst) && same_ip(&a->gw, &b->gw);
-}
-
-static void add_route(struct netcfg *n, const struct netset_route *r)
-{
-	for (int i = 0; i < n->nroutes; i++)
-		if (same_route(&n->routes[i], r))
-			return; /* a pushed 0.0.0.0/1 as a redirect's half: one route */
-	if (n->nroutes < NETCFG_MAX_ROUTES)
-		n->routes[n->nroutes++] = *r;
-}
-
-static void routes_of(struct netcfg *n, const struct uvpn_netset *want)
-{
-	n->nroutes = 0;
-	for (int i = 0; i < want->nroute; i++)
-		add_route(n, &want->route[i]);
-	/* a redirect: 0.0.0.0/1 + 128.0.0.0/1, or ::/1 + 8000::/1, so the
-	 * system's default route stays as it is */
-	for (int i = 0; i < want->nredirect; i++)
-		for (int half = 0; half < 2; half++) {
-			struct netset_route r;
-
-			memset(&r, 0, sizeof(r));
-			r.dst.fam = want->redirect[i].fam;
-			r.dst.b[0] = half ? 0x80 : 0;
-			r.prefix = 1;
-			r.gw = want->redirect[i].gw;
-			add_route(n, &r);
-		}
-}
-
 /* @r as a row on our adapter: on-link when it has no gateway */
 static MIB_IPFORWARD_ROW2 route_row(const struct netcfg *n, const struct netset_route *r)
 {
@@ -391,9 +375,9 @@ static MIB_IPFORWARD_ROW2 route_row(const struct netcfg *n, const struct netset_
 
 	InitializeIpForwardEntry(&row);
 	row.InterfaceLuid = n->luid;
-	row.DestinationPrefix.Prefix = sockaddr_of(&r->dst);
+	row.DestinationPrefix.Prefix = plan_sockaddr(&r->dst);
 	row.DestinationPrefix.PrefixLength = (UINT8)r->prefix;
-	row.NextHop = sockaddr_of(&r->gw);
+	row.NextHop = plan_sockaddr(&r->gw);
 	row.NextHop.si_family = (ADDRESS_FAMILY)r->dst.fam;
 	row.Protocol = MIB_IPPROTO_NETMGMT;
 	row.Metric = 0; /* on top of the interface metric */
@@ -409,16 +393,17 @@ static void route_text(const MIB_IPFORWARD_ROW2 *row, char *buf, size_t len)
 		 is_unspecified(&row->NextHop) ? "" : str(&row->NextHop, g));
 }
 
-static int ensure_routes(struct netcfg *n, char *err, size_t len)
+static int ensure_routes(struct netcfg *n, const struct netset_route *routes, int nroutes,
+			 char *err, size_t len)
 {
 	char text[128];
 
-	for (int i = 0; i < n->nroutes; i++) {
-		MIB_IPFORWARD_ROW2 row = route_row(n, &n->routes[i]);
+	for (int i = 0; i < nroutes; i++) {
+		MIB_IPFORWARD_ROW2 row = route_row(n, &routes[i]);
 		DWORD e = CreateIpForwardEntry2(&row);
 
 		if (e == ERROR_OBJECT_ALREADY_EXISTS)
-			continue;
+			continue; /* ours, or Windows' for an address's subnet */
 		route_text(&row, text, sizeof(text));
 		if (e != NO_ERROR)
 			return failed(e, err, len, "route %s", text);
@@ -427,7 +412,7 @@ static int ensure_routes(struct netcfg *n, char *err, size_t len)
 	return 0;
 }
 
-static void remove_extra_routes(struct netcfg *n)
+static void remove_extra_routes(struct netcfg *n, const struct netset_route *keep, int nkeep)
 {
 	MIB_IPFORWARD_TABLE2 *t;
 	char text[128];
@@ -441,8 +426,8 @@ static void remove_extra_routes(struct netcfg *n)
 		/* ours: not the routes Windows makes for an address */
 		if (r->InterfaceLuid.Value != n->luid.Value || r->Protocol != MIB_IPPROTO_NETMGMT)
 			continue;
-		for (int k = 0; k < n->nroutes && !wanted; k++) {
-			MIB_IPFORWARD_ROW2 w = route_row(n, &n->routes[k]);
+		for (int k = 0; k < nkeep && !wanted; k++) {
+			MIB_IPFORWARD_ROW2 w = route_row(n, &keep[k]);
 
 			wanted = w.DestinationPrefix.PrefixLength == r->DestinationPrefix.PrefixLength &&
 				 wayout_same_addr(&w.DestinationPrefix.Prefix,
@@ -489,38 +474,43 @@ static void dns_text(const struct netset_dns *d, char *buf, size_t len)
 		at += snprintf(buf + at, len - at, "%s%s", i ? "," : "", d->domains[i]);
 }
 
-static int ensure_dns(struct netcfg *n, const struct uvpn_netset *want, char *err, size_t len)
+static int ensure_dns(struct netcfg *n, bool gpo, const struct netset_dns *dns, int ndns,
+		      char *err, size_t len)
 {
-	bool gpo = nrpt_gpo(), any = false;
-	char text[600];
+	char text[600], name[NRPT_NAME_LEN];
+	bool any = false;
 	int ret = 0;
 
-	for (int i = 0; i < want->ndns; i++) {
+	for (int i = 0; i < ndns; i++) {
 		bool added;
-		DWORD e = nrpt_add(&want->dns[i], &added);
+		DWORD e = nrpt_add(gpo, &dns[i], &added);
 
-		dns_text(&want->dns[i], text, sizeof(text));
+		dns_text(&dns[i], text, sizeof(text));
 		if (e != NO_ERROR) {
 			ret = failed(e, err, len, "DNS %s", text);
 			break;
 		}
+		nrpt_name(&dns[i], name);
 		if (added)
-			changed(n, "+DNS %s%s", text, gpo ? " (in the group policy rules, in force here)" : "");
+			changed(n, "+DNS rule %s: %s%s", name, text,
+				gpo ? " (in the group policy rules, in force here)" : "");
 		any |= added;
 	}
 	if (any)
-		nrpt_reload();
+		nrpt_reload(gpo);
 	return ret;
 }
 
-static void remove_extra_dns(struct netcfg *n, const struct netset_dns *keep, int nkeep)
+static void remove_extra_dns(struct netcfg *n, bool gpo, const struct netset_dns *keep,
+			     int nkeep)
 {
-	int gone = nrpt_remove_others(keep, nkeep);
+	char gone[64][NRPT_NAME_LEN];
+	int ngone = nrpt_remove_others(gpo, keep, nkeep, gone, 64);
 
-	for (int i = 0; i < gone; i++)
-		changed(n, "-DNS rule");
-	if (gone)
-		nrpt_reload();
+	for (int i = 0; i < ngone; i++)
+		changed(n, "-DNS rule %s", gone[i]);
+	if (ngone)
+		nrpt_reload(gpo);
 }
 
 /* ---------------------------------------------------------------------
@@ -555,39 +545,6 @@ static void remove_dns_block(struct netcfg *n)
  * the tunnel does not carry itself.  It follows that way when the network
  * changes.
  */
-
-/* The addresses kept outside: the servers, and the Remote Desktop peers
- * but one that came in on an address of the tunnel's (its replies go
- * back there) */
-static int kept(const struct netcfg *n, SOCKADDR_INET out[NETCFG_MAX_KEPT])
-{
-	int k = 0;
-
-	for (int i = 0; i < n->want.nbypass; i++)
-		out[k++] = sockaddr_of(&n->want.bypass[i]);
-	for (int i = 0; i < n->nrdp; i++) {
-		bool through = false;
-
-		for (int a = 0; a < n->want.naddr; a++) {
-			SOCKADDR_INET ours = sockaddr_of(&n->want.addr[a].ip);
-			through |= wayout_same_addr(&ours, &n->rdp[i].local);
-		}
-		if (!through)
-			out[k++] = n->rdp[i].remote;
-	}
-	return k;
-}
-
-/* Would a route of ours take @a into the tunnel? */
-static bool covered(const struct netcfg *n, const SOCKADDR_INET *a)
-{
-	for (int i = 0; i < n->nroutes; i++) {
-		SOCKADDR_INET dst = sockaddr_of(&n->routes[i].dst);
-		if (wayout_covers(&dst, n->routes[i].prefix, a))
-			return true;
-	}
-	return false;
-}
 
 /* The host routes, as rows, for a crashed run's to be removed */
 static void bypass_save(const struct netcfg *n)
@@ -649,8 +606,12 @@ static void bypass_add(struct netcfg *n, const SOCKADDR_INET *remote)
 		say(n, "no route to %s outside the tunnel", str(remote, a));
 		return;
 	}
-	if (!wayout_needs_host_route(&way, remote) || n->nbypass == NETCFG_MAX_KEPT)
+	if (!wayout_needs_host_route(&way, remote))
 		return; /* a host route there already: not ours, leave it */
+	if (n->nbypass == NETCFG_MAX_BYPASS) {
+		say(n, "failed: no room to keep %s outside the tunnel", str(remote, a));
+		return;
+	}
 
 	InitializeIpForwardEntry(&row);
 	row.InterfaceLuid = way.InterfaceLuid;
@@ -675,25 +636,26 @@ static void bypass_add(struct netcfg *n, const SOCKADDR_INET *remote)
 
 static void keep_out(struct netcfg *n)
 {
-	SOCKADDR_INET k[NETCFG_MAX_KEPT];
-	int nk = kept(n, k);
+	SOCKADDR_INET k[PLAN_MAX_KEPT];
+	int nk = plan_kept(&n->want, n->rdp, n->nrdp, k);
 
 	for (int i = 0; i < nk; i++)
-		if (covered(n, &k[i]))
+		if (plan_covered(n->routes, n->nroutes, &k[i]))
 			bypass_add(n, &k[i]);
 }
 
 static void drop_unneeded_bypass(struct netcfg *n)
 {
-	SOCKADDR_INET k[NETCFG_MAX_KEPT];
-	int nk = kept(n, k);
+	SOCKADDR_INET k[PLAN_MAX_KEPT];
+	int nk = plan_kept(&n->want, n->rdp, n->nrdp, k);
 
 	for (int i = n->nbypass - 1; i >= 0; i--) {
 		const SOCKADDR_INET *a = &n->bypass[i].DestinationPrefix.Prefix;
 		bool needed = false;
 
 		for (int j = 0; j < nk; j++)
-			needed |= wayout_same_addr(&k[j], a) && covered(n, a);
+			needed |= wayout_same_addr(&k[j], a) &&
+				  plan_covered(n->routes, n->nroutes, a);
 		if (!needed)
 			bypass_del(n, i);
 	}
@@ -703,20 +665,24 @@ static void drop_unneeded_bypass(struct netcfg *n)
  * The end of a session, and of a crashed run
  */
 
-void netcfg_end(struct netcfg *n)
+static void remove_bypasses(struct netcfg *n)
 {
 	while (n->nbypass)
 		bypass_del(n, n->nbypass - 1);
+}
+
+void netcfg_end(struct netcfg *n)
+{
+	remove_bypasses(n);
 	remove_dns_block(n);
-	remove_extra_dns(n, NULL, 0);
-	n->nroutes = 0;
-	if (n->active) {
-		remove_extra_routes(n);
-		remove_extra_addrs(n, NULL, 0);
-	}
+	remove_extra_dns(n, nrpt_gpo(), NULL, 0);
+	if (n->active)
+		clear_adapter(n);
 	netset_init(&n->want);
+	n->nroutes = 0;
 	n->nrdp = 0;
 	n->active = false;
+	n->partial = false;
 }
 
 /* The host routes a crashed run recorded */
@@ -739,7 +705,9 @@ static void load_bypass(struct netcfg *n)
 void netcfg_wipe_stale(struct netcfg *n, const wchar_t *guid)
 {
 	load_bypass(n);
-	n->active = guid_luid(guid, &n->luid);
-	netcfg_end(n);
+	remove_bypasses(n);
 	bypass_save(n); /* none: the record goes (0.2.0's, as text, too) */
+	remove_extra_dns(n, nrpt_gpo(), NULL, 0);
+	if (guid_luid(guid, &n->luid))
+		clear_adapter(n);
 }
