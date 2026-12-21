@@ -30,7 +30,6 @@
 #include "netwatch.h"
 #include "proto.h"
 
-class Helper;
 
 class Session {
 public:

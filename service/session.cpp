@@ -11,6 +11,8 @@
 #include <thread>
 
 #include "helper.h"
+
+#include <memory>
 #include "rdp.h"
 #include "profiles.h"
 #include "setup.h"
@@ -619,8 +621,12 @@ void Session::log_slow_locked(uint64_t ms)
 // Serve uvpn's requests until the channel closes
 void Session::channel(HANDLE chan, uint64_t epoch)
 {
-	Helper helper(net_, [this](const Msg &m) { notice_locked(m); });
+	std::unique_ptr<helper> h(new helper); // large: the request and a net-set
+	helper_init(h.get(), &net_, [](void *self, const char *m, size_t n) {
+		static_cast<Session *>(self)->notice_locked(Msg::decode(std::string(m, n)));
+	}, this);
 	std::vector<char> buf(CHAN_MAX);
+	char out[4096];
 	for (;;) {
 		DWORD n = 0;
 		if (!chan_io(chan, false, buf.data(), (DWORD)buf.size(), &n)) {
@@ -635,7 +641,8 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 			break;
 		Msg req = Msg::decode(std::string(buf.data(), n));
 		ULONGLONG t0 = GetTickCount64();
-		Msg reply = helper.handle(req);
+		helper_handle(h.get(), buf.data(), n, out, sizeof(out));
+		Msg reply = Msg::decode(out);
 		if (req.get("op") == "net-set")
 			log_slow_locked(GetTickCount64() - t0);
 		if (reply.get("status") != "ok" && ++refused_ <= MAX_REFUSALS_LOGGED)
@@ -643,7 +650,7 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 				      reply.get("message").substr(0, 200) +
 				      (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)"
 								       : ""));
-		send_locked(reply.encode());
+		send_locked(out);
 	}
 
 	// Without its channel uvpn is of no use: make sure it exits, which
@@ -653,7 +660,7 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 		std::lock_guard<std::mutex> l(mu_);
 		if (epoch_ == epoch) {
 			ULONGLONG t0 = GetTickCount64();
-			helper.clear(); // what net-set put in force
+			helper_clear(h.get()); // what net-set put in force
 			log_slow_locked(GetTickCount64() - t0);
 		}
 		if (uvpn_.chan == chan)

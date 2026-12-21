@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -67,14 +68,18 @@ int g_failed, g_checks;
 struct Rig {
 	netcfg net = {};
 	std::vector<Msg> notices;
-	Helper h{net, [this](const Msg &m) { notices.push_back(m); }};
+	std::unique_ptr<helper> h{new helper};
 	int id = 0;
 
-	// @text: "op=...\nkey=value\n...", without the id
-	Msg send(const std::string &text)
+	// A whole request, and the reply
+	Msg handle(const std::string &req)
 	{
-		return h.handle(Msg::decode("id=" + std::to_string(++id) + "\n" + text));
+		char out[4096];
+		helper_handle(h.get(), req.data(), req.size(), out, sizeof(out));
+		return Msg::decode(out);
 	}
+	// @text: "op=...\nkey=value\n...", without the id
+	Msg send(const std::string &text) { return handle("id=" + std::to_string(++id) + "\n" + text); }
 	// The errno of the reply, or "ok"
 	std::string run(const std::string &text)
 	{
@@ -90,6 +95,9 @@ struct Rig {
 	}
 	Rig(bool hello = true)
 	{
+		helper_init(h.get(), &net, [](void *self, const char *m, size_t n) {
+			static_cast<Rig *>(self)->notices.push_back(Msg::decode(std::string(m, n)));
+		}, this);
 		net.active = true;
 		fake_applied = 0;
 		fake_set[0] = '\0';
@@ -144,10 +152,10 @@ void test_helper_basics()
 	{
 		Rig r;
 		// the id comes back, and must be a number
-		CHECK_EQ(r.h.handle(Msg::decode("id=42\nop=net-set\n")).get("id"), "42");
-		CHECK_EQ(r.h.handle(Msg::decode("id=x\nop=net-set\n")).get("errno"), "EINVAL");
-		CHECK_EQ(r.h.handle(Msg::decode("op=net-set\n")).get("errno"), "EINVAL");
-		CHECK_EQ(r.h.handle(Msg::decode("id=1234567\nop=net-set\n")).get("errno"),
+		CHECK_EQ(r.handle(("id=42\nop=net-set\n")).get("id"), "42");
+		CHECK_EQ(r.handle(("id=x\nop=net-set\n")).get("errno"), "EINVAL");
+		CHECK_EQ(r.handle(("op=net-set\n")).get("errno"), "EINVAL");
+		CHECK_EQ(r.handle(("id=1234567\nop=net-set\n")).get("errno"),
 			 "EINVAL");
 		CHECK_EQ(r.run("op=frobnicate\n"), "EINVAL");
 		// protocol 2's operations are gone
@@ -155,6 +163,20 @@ void test_helper_basics()
 				       "dns-set", "dns-block"})
 			CHECK_EQ(r.run(std::string("op=") + op + "\n"), "EINVAL");
 		CHECK(fake_applied == 1); // id=42's, an empty set
+		// a notice goes on whole, so all of it is checked: nothing hides
+		// behind a NUL or past the end
+		CHECK_EQ(r.handle(std::string("id=7\nop=notice-stats\npeer=a\n\0op=x\n", 33))
+				 .get("errno"),
+			 "EINVAL");
+		CHECK_EQ(r.handle("id=8\nop=notice-stats\npeer=a\n" +
+				  std::string(HELPER_MAX_MSG, '#'))
+				 .get("errno"),
+			 "EINVAL");
+		CHECK(r.notices.empty());
+		// nor can a value of the request carry a line of its own into the reply
+		Msg m = r.handle("id=9\nop=frob\rstatus=ok\n");
+		CHECK_EQ(m.get("status"), "error");
+		CHECK(m.all("status").size() == 1);
 		// no session: nothing to act on
 		r.net.active = false;
 		CHECK_EQ(r.run("op=net-set\n"), "EIO");
@@ -195,7 +217,7 @@ void test_netset_apply()
 	CHECK(fake_applied == 1);
 	CHECK_EQ(std::string(fake_set), set);
 	// the channel closes: nothing stays
-	r.h.clear();
+	helper_clear(r.h.get());
 	CHECK(fake_applied == 2);
 	CHECK_EQ(std::string(fake_set), "");
 }
