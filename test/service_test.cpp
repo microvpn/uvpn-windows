@@ -169,7 +169,7 @@ void test_helper_basics()
 				 .get("errno"),
 			 "EINVAL");
 		CHECK_EQ(r.handle("id=8\nop=notice-stats\npeer=a\n" +
-				  std::string(HELPER_MAX_MSG, '#'))
+				  std::string(MSG_MAX, '#'))
 				 .get("errno"),
 			 "EINVAL");
 		CHECK(r.notices.empty());
