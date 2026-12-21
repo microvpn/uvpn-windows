@@ -10,6 +10,7 @@
 #include <iphlpapi.h>
 #include <netioapi.h>
 
+#include <memory>
 #include <set>
 
 #include "helper.h"
@@ -148,24 +149,6 @@ void check_prefix(const std::string &s)
 		throw Fail{"EINVAL", "bad route '" + s.substr(0, 64) + "'"};
 }
 
-SOCKADDR_INET sockaddr(const netset_ip &ip)
-{
-	SOCKADDR_INET a = {};
-	a.si_family = (ADDRESS_FAMILY)ip.fam;
-	if (ip.fam == AF_INET)
-		memcpy(&a.Ipv4.sin_addr, ip.b, 4);
-	else
-		memcpy(&a.Ipv6.sin6_addr, ip.b, 16);
-	return a;
-}
-
-std::string ip_str(const netset_ip &ip)
-{
-	char s[INET6_ADDRSTRLEN] = "";
-	InetNtopA(ip.fam, ip.b, s, sizeof(s));
-	return s;
-}
-
 // A domain for an NRPT rule
 bool valid_domain(const std::string &d)
 {
@@ -207,95 +190,13 @@ void check_peer(const Req &r)
 		throw Fail{"EINVAL", "bad peer"};
 }
 
-// netset_apply()'s operations, on the helper's NetOps; the first error
-// is kept for the reply.  An add and a replace are one here: what NetOps
-// adds is on uvpn's own adapter, or a host route outside it only where
-// the system has none (NetConfig::bypass_add), so nothing of the system's
-// is taken over and none is reported as there already (netset's 1)
-struct Apply {
-	NetOps &net;
-	DWORD err = NO_ERROR;
-	std::string what;
-
-	std::vector<std::string> *steps; // what changed, for the log
-	ULONGLONG t = GetTickCount64();
-
-	static Apply &of(void *ctx) { return *static_cast<Apply *>(ctx); }
-	// @t restarted: the next step's time
-	Apply &at()
-	{
-		t = GetTickCount64();
-		return *this;
-	}
-	int done(DWORD e, const std::string &w, netset_op op)
-	{
-		ULONGLONG ms = GetTickCount64() - t;
-		steps->push_back((op == NETSET_REMOVE ? "-" : "+") + w +
-				 (ms >= 100 ? " (" + std::to_string(ms) + " ms)" : "") +
-				 (e == NO_ERROR ? "" : " failed"));
-		if (e == NO_ERROR)
-			return 0;
-		if (err == NO_ERROR) {
-			err = e;
-			what = w;
-		}
-		return -1;
-	}
-};
-
-const netset_ops APPLY_OPS = {
-	[](void *ctx, netset_op op, const netset_addr *a) {
-		Apply &x = Apply::of(ctx).at();
-		return x.done(x.net.addr(op != NETSET_REMOVE, sockaddr(a->ip), a->prefix),
-			      "address " + ip_str(a->ip), op);
-	},
-	[](void *ctx, netset_op op, const netset_ip *a) {
-		Apply &x = Apply::of(ctx).at();
-		return x.done(x.net.bypass(op != NETSET_REMOVE, sockaddr(*a)), "bypass " + ip_str(*a), op);
-	},
-	[](void *ctx, netset_op op, const netset_route *r) {
-		Apply &x = Apply::of(ctx).at();
-		SOCKADDR_INET gw = sockaddr(r->gw);
-		return x.done(x.net.route(op != NETSET_REMOVE, sockaddr(r->dst), r->prefix,
-					  r->gw.fam ? &gw : nullptr),
-			      "route " + ip_str(r->dst) + "/" + std::to_string(r->prefix), op);
-	},
-	[](void *ctx, netset_op op, const netset_redirect *r) {
-		Apply &x = Apply::of(ctx).at();
-		SOCKADDR_INET gw = sockaddr(r->gw);
-		return x.done(x.net.redirect(op != NETSET_REMOVE, r->fam == AF_INET6, r->gw.fam ? &gw : nullptr),
-			      "redirect", op);
-	},
-	[](void *ctx, netset_op op, const netset_dns *d) {
-		Apply &x = Apply::of(ctx).at();
-		std::vector<std::string> servers, domains;
-		for (int i = 0; i < d->nservers; i++)
-			servers.push_back(ip_str(d->servers[i]));
-		for (int i = 0; i < d->ndomains; i++)
-			domains.push_back(d->domains[i]);
-		return x.done(x.net.dns(op != NETSET_REMOVE, servers, domains), "DNS", op);
-	},
-	[](void *ctx, netset_op op) {
-		Apply &x = Apply::of(ctx).at();
-		return x.done(x.net.dns_block(op != NETSET_REMOVE), "DNS block", op);
-	},
-};
-
 } // namespace
 
-Helper::Helper(NetOps &net, Notice notice)
-	: net_(net), notice_(std::move(notice)), in_force_(new uvpn_netset)
-{
-	netset_init(in_force_.get());
-}
-
-Helper::~Helper() = default;
-
 // The complete settings uvpn wants in force, one record a line: checked
-// as a whole, then the difference to what is in force applied, adds
-// before removes.  A failed add stops it: what went in stays, nothing is
-// removed, so the tunnel has too much rather than too little, and uvpn
-// ends the session whose settings failed and sends the set again
+// as a whole, then made so (netcfg_apply()).  A failed add stops it: what
+// went in stays, nothing is removed, so the tunnel has too much rather
+// than too little, and uvpn ends the session whose settings failed and
+// sends the set again
 int Helper::net_set(const Msg &req)
 {
 	if (!req.body.empty())
@@ -309,38 +210,20 @@ int Helper::net_set(const Msg &req)
 			throw Fail{"EINVAL", "bad " + f.first.substr(0, 32) + " '" +
 						     f.second.substr(0, 64) + "'"};
 	}
-	char err[256] = "";
+	char err[512] = "";
 	if (netset_check(want.get(), err, sizeof(err)) < 0)
 		throw Fail{"EINVAL", err};
-	return apply(*want);
-}
-
-int Helper::apply(const uvpn_netset &want)
-{
-	steps_.clear();
-	Apply x{net_};
-	x.steps = &steps_;
-	int n = netset_apply(in_force_.get(), &want, &APPLY_OPS, &x);
-	ULONGLONG t = GetTickCount64();
-	net_.settle();
-	if (GetTickCount64() - t >= 100)
-		steps_.push_back("settled (" + std::to_string(GetTickCount64() - t) + " ms)");
+	int n = netcfg_apply(&net_, want.get(), err, sizeof(err));
 	if (n < 0)
-		throw Fail{"EIO", (x.err ? x.what + ": " + util::win_error(x.err)
-					 : std::string("no room")) +
-					  " (applied in part, nothing removed)"};
+		throw Fail{"EIO", std::string(err) + " (applied in part, nothing removed)"};
 	return n;
 }
 
 void Helper::clear()
 {
-	uvpn_netset none;
-	netset_init(&none);
-	try {
-		apply(none);
-	} catch (const Fail &) {
-		// what a failed remove left, NetConfig's end() removes
-	}
+	static const uvpn_netset none = {};
+	char err[512];
+	netcfg_apply(&net_, &none, err, sizeof(err)); // what a failed remove left, netcfg_end() removes
 }
 
 Msg Helper::handle(const Msg &req)
@@ -352,7 +235,7 @@ Msg Helper::handle(const Msg &req)
 		long idn;
 		if (!parse_int(id, 0, 999999, &idn))
 			throw Fail{"EINVAL", "bad id '" + id + "'"};
-		if (!net_.active())
+		if (!net_.active)
 			throw Fail{"EIO", "no session"};
 		if (op != "hello" && !hello_)
 			throw Fail{"EINVAL", "hello first"};
@@ -371,12 +254,14 @@ Msg Helper::handle(const Msg &req)
 							     ", the helper speaks " +
 							     std::to_string(VERSION)};
 			hello_ = true;
-			NetOps::IfInfo i = net_.ifinfo();
+			char ifname[256];
+			unsigned long ifindex, mtu;
+			netcfg_ifinfo(&net_, ifname, sizeof(ifname), &ifindex, &mtu);
 			reply.set("status", "ok")
 				.set("version", std::to_string(VERSION))
-				.set("ifname", i.name)
-				.set("ifindex", std::to_string(i.index))
-				.set("mtu", std::to_string(i.mtu));
+				.set("ifname", ifname)
+				.set("ifindex", std::to_string(ifindex))
+				.set("mtu", std::to_string(mtu));
 			return reply;
 		}
 

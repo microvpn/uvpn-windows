@@ -37,6 +37,13 @@ public:
 	// How long uvpn has to stop before it is killed
 	static constexpr DWORD STOP_WAIT_MS = 15000;
 
+	Session()
+	{
+		netcfg_init(&net_, [](void *self, const char *line) {
+			static_cast<Session *>(self)->append_locked(line);
+		}, this);
+	}
+
 	// Service start: undo what a crashed run left
 	void init();
 
@@ -106,7 +113,7 @@ private:
 	bool may_locked(const Caller &c) const;
 	uint64_t first_seq() const { return log_.empty() ? next_seq_ : log_.front().seq; }
 	void append_locked(const std::string &line, const std::string &sid = {});
-	void log_steps_locked(const Helper &helper, uint64_t ms);
+	void log_slow_locked(uint64_t ms);
 	bool auth_pending_locked();
 	void auth_clear_locked();
 	void notice_locked(const proto::Msg &m);
@@ -168,7 +175,7 @@ private:
 	std::ofstream file_;
 	uint64_t file_bytes_ = 0; // written to file_ since it was last started
 	unsigned refused_ = 0;    // uvpn's requests refused this session
-	// called with mu_ held, as are all of net_'s methods
-	NetConfig net_{[this](const std::string &l) { append_locked(l); }};
+	// used with mu_ held, as is all of netcfg
+	netcfg net_;
 	NetWatch watch_{[this] { network_changed(); }};
 };

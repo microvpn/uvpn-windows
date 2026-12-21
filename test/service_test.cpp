@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // Unit tests for uvpn-service: what it takes from uvpn (Helper, which
 // assumes uvpn is compromised), from users (profiles and their names), the
-// message format both use, and how a server's way out of the machine
-// follows the network (wayout, NetWatch), and the disk encryption read
-// for the provider (Disk).  Run by "meson test".
+// message format both use, the network watcher (NetWatch), and the disk
+// encryption read for the provider (Disk).  wayout has its own,
+// wayout_test.c.  Run by "meson test".
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -24,13 +24,12 @@
 
 #include "disk.h"
 #include "helper.h"
-#include "netops.h"
+#include "fake_netcfg.h"
 #include "netwatch.h"
 #include "profiles.h"
 #include "rdp.h"
 #include "seat.h"
 #include "proto.h"
-#include "wayout.h"
 
 using proto::Msg;
 
@@ -61,71 +60,12 @@ int g_failed, g_checks;
 		}                                                                          \
 	} while (0)
 
-std::string str(const SOCKADDR_INET &a)
-{
-	char s[INET6_ADDRSTRLEN] = "";
-	if (a.si_family == AF_INET)
-		InetNtopA(AF_INET, &a.Ipv4.sin_addr, s, sizeof(s));
-	else
-		InetNtopA(AF_INET6, &a.Ipv6.sin6_addr, s, sizeof(s));
-	return s;
-}
-
 // ---------------------------------------------------------------------
-// A NetOps that records what it is asked, and fails a call when told to
+// A helper with a session, after hello.  netcfg is fake_netcfg.c: it keeps
+// the set it is given (fake_set) and fails when told to (fake_fail).
 
-struct FakeNet : NetOps {
-	bool up = true;
-	std::string fail_on; // a call starting with this fails
-	std::vector<std::string> calls;
-	int settled = 0;
-
-	DWORD did(const std::string &c)
-	{
-		calls.push_back(c);
-		return !fail_on.empty() && c.rfind(fail_on, 0) == 0 ? ERROR_ACCESS_DENIED
-								    : NO_ERROR;
-	}
-	static std::string pm(bool add) { return add ? "+" : "-"; }
-
-	bool active() const override { return up; }
-	IfInfo ifinfo() const override { return {"uvpn", 7, 1420}; }
-	DWORD addr(bool add, const SOCKADDR_INET &a, int prefix) override
-	{
-		return did(pm(add) + "addr " + str(a) + "/" + std::to_string(prefix));
-	}
-	DWORD bypass(bool add, const SOCKADDR_INET &a) override
-	{
-		return did(pm(add) + "bypass " + str(a));
-	}
-	DWORD route(bool add, const SOCKADDR_INET &dst, int prefix,
-		    const SOCKADDR_INET *gw) override
-	{
-		return did(pm(add) + "route " + str(dst) + "/" + std::to_string(prefix) +
-			   (gw ? " via " + str(*gw) : ""));
-	}
-	DWORD redirect(bool add, bool v6, const SOCKADDR_INET *gw) override
-	{
-		return did(pm(add) + "redirect " + (v6 ? "6" : "4") +
-			   (gw ? " via " + str(*gw) : ""));
-	}
-	DWORD dns(bool add, const std::vector<std::string> &servers,
-		  const std::vector<std::string> &domains) override
-	{
-		std::string c = pm(add) + "dns";
-		for (auto &x : servers)
-			c += " " + x;
-		for (auto &d : domains)
-			c += " " + d;
-		return did(c);
-	}
-	DWORD dns_block(bool add) override { return did(pm(add) + "dns-block"); }
-	void settle() override { settled++; }
-};
-
-// A helper with a session, after hello
 struct Rig {
-	FakeNet net;
+	netcfg net = {};
 	std::vector<Msg> notices;
 	Helper h{net, [this](const Msg &m) { notices.push_back(m); }};
 	int id = 0;
@@ -142,27 +82,22 @@ struct Rig {
 		return r.get("status") == "ok" ? "ok" : r.get("errno");
 	}
 	// A net-set of @records ("key=value\n" each): the reply's changed=, or
-	// its errno; the calls it made are in net.calls
+	// its errno
 	std::string set(const std::string &records)
 	{
-		net.calls.clear();
 		Msg r = send("op=net-set\n" + records);
 		return r.get("status") == "ok" ? r.get("changed") : r.get("errno");
 	}
 	Rig(bool hello = true)
 	{
+		net.active = true;
+		fake_applied = 0;
+		fake_set[0] = '\0';
+		fake_fail = nullptr;
 		if (hello)
 			send("op=hello\nversion=3\n");
 	}
 };
-
-std::string calls(const FakeNet &n)
-{
-	std::string s;
-	for (auto &c : n.calls)
-		s += (s.empty() ? "" : "; ") + c;
-	return s;
-}
 
 // ---------------------------------------------------------------------
 
@@ -204,7 +139,7 @@ void test_helper_basics()
 		CHECK_EQ(h.get("ifname"), "uvpn");
 		CHECK_EQ(h.get("ifindex"), "7");
 		CHECK_EQ(h.get("mtu"), "1420");
-		CHECK(r.net.calls.empty());
+		CHECK(fake_applied == 0);
 	}
 	{
 		Rig r;
@@ -219,9 +154,9 @@ void test_helper_basics()
 		for (const char *op : {"link-up", "mtu", "addr-add", "route-add", "redirect-on",
 				       "dns-set", "dns-block"})
 			CHECK_EQ(r.run(std::string("op=") + op + "\n"), "EINVAL");
-		CHECK(r.net.calls.empty());
+		CHECK(fake_applied == 1); // id=42's, an empty set
 		// no session: nothing to act on
-		r.net.up = false;
+		r.net.active = false;
 		CHECK_EQ(r.run("op=net-set\n"), "EIO");
 	}
 }
@@ -243,97 +178,38 @@ void test_netset_refused()
 		"addr=10.8.0.2/24\ndns=10.8.0.1 a.example\ndns-block=1\n", // block, no all-names
 		"addr=10.8.0.2/24\ndns=10.8.0.1 a.example\ndns=10.8.0.1 a.example\n",
 	};
-	for (const char *b : bad) {
+	for (const char *b : bad)
 		CHECK_EQ(r.set(b), "EINVAL");
-		CHECK_EQ(calls(r.net), "");
-	}
 	CHECK_EQ(r.run("op=net-set\naddr=10.8.0.2/24\n\nbody"), "EINVAL");
-	// none of it is in force: the next set adds all of its own
-	CHECK_EQ(r.set("addr=10.8.0.2/24\n"), "1");
-	CHECK_EQ(calls(r.net), "+addr 10.8.0.2/24");
+	CHECK(fake_applied == 0);
 }
 
-// Records in order, the difference to what is in force, adds before removes
+// A good set goes to netcfg_apply() whole, as uvpn sent it
 void test_netset_apply()
 {
 	Rig r;
-	std::string first = "addr=10.8.0.2/24\naddr=fd00::2/64\nbypass=203.0.113.7\n"
-			    "route=10.9.0.0/16 via 10.8.0.1\nredirect=4 via 10.8.0.1\n"
-			    "dns=10.8.0.1\ndns-block=1\n";
-	CHECK_EQ(r.set(first), "7");
-	CHECK_EQ(calls(r.net), "+addr 10.8.0.2/24; +addr fd00::2/64; +bypass 203.0.113.7; "
-			       "+route 10.9.0.0/16 via 10.8.0.1; +redirect 4 via 10.8.0.1; "
-			       "+dns 10.8.0.1; +dns-block");
-	CHECK(r.net.settled == 1);
-	// the same set again: nothing to do
-	CHECK_EQ(r.set(first), "0");
-	CHECK_EQ(calls(r.net), "");
-	// a split tunnel instead: the new adds, then removes in reverse
-	CHECK_EQ(r.set("addr=10.8.0.2/24\naddr=fd00::2/64\nbypass=203.0.113.7\n"
-		       "route=10.9.0.0/16 via 10.8.0.1\nroute=10.10.0.0/16 via 10.8.0.1\n"
-		       "dns=10.8.0.1 corp.example\n"),
-		 "5");
-	CHECK_EQ(calls(r.net), "+route 10.10.0.0/16 via 10.8.0.1; +dns 10.8.0.1 corp.example; "
-			       "-dns-block; -dns 10.8.0.1; -redirect 4 via 10.8.0.1");
-	// a record of the same key replaces the one there: no remove
-	CHECK_EQ(r.set("addr=10.8.0.2/24\naddr=fd00::2/64\nbypass=203.0.113.7\n"
-		       "route=10.9.0.0/16 via 10.8.0.5\nroute=10.10.0.0/16 via 10.8.0.1\n"
-		       "dns=10.8.0.1,10.8.0.5 corp.example\n"),
-		 "2");
-	CHECK_EQ(calls(r.net), "+route 10.9.0.0/16 via 10.8.0.5; +dns 10.8.0.1 10.8.0.5 corp.example");
+	std::string set = "addr=10.8.0.2/24\naddr=fd00::2/64\n"
+			  "route=10.9.0.0/16 via 10.8.0.1\nredirect=4 via 10.8.0.1\n"
+			  "bypass=203.0.113.7\ndns=10.8.0.1\ndns-block=1\n";
+	CHECK_EQ(r.set(set), "7");
+	CHECK(fake_applied == 1);
+	CHECK_EQ(std::string(fake_set), set);
 	// the channel closes: nothing stays
-	r.net.calls.clear();
 	r.h.clear();
-	CHECK_EQ(calls(r.net), "-dns 10.8.0.1 10.8.0.5 corp.example; "
-			       "-route 10.10.0.0/16 via 10.8.0.1; -route 10.9.0.0/16 via 10.8.0.5; "
-			       "-bypass 203.0.113.7; -addr fd00::2/64; -addr 10.8.0.2/24");
+	CHECK(fake_applied == 2);
+	CHECK_EQ(std::string(fake_set), "");
 }
 
-// A pushed route of any width goes in: a full tunnel by halves, IPv6's
-// global and private ranges, next to a redirect with the same halves
-void test_netset_wide()
-{
-	Rig r;
-	CHECK_EQ(r.set("addr=10.8.0.2/24\naddr=fd00::2/64\n"
-		       "route=0.0.0.0/1 via 10.8.0.1\nroute=128.0.0.0/1 via 10.8.0.1\n"
-		       "route=2000::/3\nroute=fc00::/7\nredirect=4 via 10.8.0.1\n"),
-		 "7");
-	CHECK_EQ(calls(r.net), "+addr 10.8.0.2/24; +addr fd00::2/64; "
-			       "+route 0.0.0.0/1 via 10.8.0.1; +route 128.0.0.0/1 via 10.8.0.1; "
-			       "+route 2000::/3; +route fc00::/7; +redirect 4 via 10.8.0.1");
-	// the redirect goes, the pushed halves stay
-	CHECK_EQ(r.set("addr=10.8.0.2/24\naddr=fd00::2/64\n"
-		       "route=0.0.0.0/1 via 10.8.0.1\nroute=128.0.0.0/1 via 10.8.0.1\n"
-		       "route=2000::/3\nroute=fc00::/7\n"),
-		 "1");
-	CHECK_EQ(calls(r.net), "-redirect 4 via 10.8.0.1");
-}
-
-// A failed add stops the set: what went in stays, nothing is removed
+// A failed apply is an EIO with what failed
 void test_netset_partial()
 {
 	Rig r;
-	CHECK_EQ(r.set("addr=10.8.0.2/24\nroute=10.9.0.0/16 via 10.8.0.1\n"), "2");
-	r.net.fail_on = "+dns";
-	r.net.calls.clear();
-	Msg m = r.send("op=net-set\naddr=10.8.0.2/24\nroute=10.9.0.0/16 via 10.8.0.1\n"
-		       "route=10.10.0.0/16 via 10.8.0.1\nredirect=4 via 10.8.0.1\ndns=10.8.0.1\n");
+	fake_fail = "DNS 10.8.0.1 for all names: Access is denied (5)";
+	Msg m = r.send("op=net-set\naddr=10.8.0.2/24\ndns=10.8.0.1\n");
 	CHECK_EQ(m.get("status"), "error");
 	CHECK_EQ(m.get("errno"), "EIO");
-	CHECK(m.get("message").find("DNS") != std::string::npos);
-	CHECK_EQ(calls(r.net), "+route 10.10.0.0/16 via 10.8.0.1; +redirect 4 via 10.8.0.1; "
-			       "+dns 10.8.0.1");
-	// in force: the old set and the adds that went in, which the next set
-	// (the session's settings gone) removes
-	r.net.fail_on.clear();
-	CHECK_EQ(r.set("addr=10.8.0.2/24\nroute=10.9.0.0/16 via 10.8.0.1\n"), "2");
-	CHECK_EQ(calls(r.net), "-redirect 4 via 10.8.0.1; -route 10.10.0.0/16 via 10.8.0.1");
-	// a failed remove stays in force, to be tried again
-	r.net.fail_on = "-route";
-	CHECK_EQ(r.set("addr=10.8.0.2/24\n"), "0");
-	r.net.fail_on.clear();
-	CHECK_EQ(r.set("addr=10.8.0.2/24\n"), "1");
-	CHECK_EQ(calls(r.net), "-route 10.9.0.0/16 via 10.8.0.1");
+	CHECK_EQ(m.get("message"), "DNS 10.8.0.1 for all names: Access is denied (5) "
+				   "(applied in part, nothing removed)");
 }
 
 void test_helper_notices()
@@ -383,7 +259,7 @@ void test_helper_notices()
 		 "ok");
 	CHECK_EQ(r.notices.size() == 3 ? r.notices[2].get("op") : "", "notice-peer");
 	// notices change nothing on the system
-	CHECK(r.net.calls.empty());
+	CHECK(fake_applied == 0);
 }
 
 void test_valid_name()
@@ -495,168 +371,6 @@ void test_check_profile()
 }
 
 // ---------------------------------------------------------------------
-// wayout: a server's way out of the machine, from a route table
-
-SOCKADDR_INET ip(const char *s)
-{
-	SOCKADDR_INET a = {};
-	if (InetPtonA(AF_INET, s, &a.Ipv4.sin_addr) == 1)
-		a.si_family = AF_INET;
-	else if (InetPtonA(AF_INET6, s, &a.Ipv6.sin6_addr) == 1)
-		a.si_family = AF_INET6;
-	return a;
-}
-
-MIB_IPFORWARD_ROW2 route(ULONG64 luid, const char *dst, int len, const char *hop, ULONG metric = 0)
-{
-	MIB_IPFORWARD_ROW2 r = {};
-	r.InterfaceLuid.Value = luid;
-	r.DestinationPrefix.Prefix = ip(dst);
-	r.DestinationPrefix.PrefixLength = (UINT8)len;
-	r.NextHop = ip(hop);
-	r.Metric = metric;
-	return r;
-}
-
-// The machine: its interfaces (by LUID) and their state
-struct Ifaces {
-	std::map<ULONG64, wayout::Iface> by_luid;
-	wayout::IfaceOf of()
-	{
-		return [this](const NET_LUID &l, ADDRESS_FAMILY, wayout::Iface *i) {
-			auto it = by_luid.find(l.Value);
-			if (it == by_luid.end())
-				return false;
-			*i = it->second;
-			return true;
-		};
-	}
-	void set(ULONG64 luid, bool connected, ULONG metric = 25) { by_luid[luid] = {connected, metric}; }
-};
-
-constexpr ULONG64 WIFI = 1, LTE = 2, TUN = 9;
-const NET_LUID OURS = {TUN};
-
-std::string way(const std::vector<MIB_IPFORWARD_ROW2> &t, Ifaces &m,
-		const std::vector<MIB_IPFORWARD_ROW2> &own, const char *server)
-{
-	MIB_IPFORWARD_ROW2 b;
-	if (!wayout::best(t.data(), (ULONG)t.size(), m.of(), OURS, own, ip(server), &b))
-		return "none";
-	return std::to_string(b.InterfaceLuid.Value) + " " + str(b.DestinationPrefix.Prefix) + "/" +
-	       std::to_string(b.DestinationPrefix.PrefixLength) + " via " + str(b.NextHop);
-}
-
-void test_wayout_covers()
-{
-	using wayout::covers;
-	CHECK(covers(ip("0.0.0.0"), 0, ip("34.241.94.77")));
-	CHECK(covers(ip("172.20.0.0"), 20, ip("172.20.15.255")));
-	CHECK(!covers(ip("172.20.0.0"), 20, ip("172.20.16.1")));
-	CHECK(covers(ip("34.241.94.77"), 32, ip("34.241.94.77")));
-	CHECK(!covers(ip("34.241.94.77"), 33, ip("34.241.94.77"))); // no such prefix
-	CHECK(!covers(ip("::"), 0, ip("34.241.94.77")));             // another family
-	CHECK(covers(ip("2001:db8::"), 32, ip("2001:db8:1::5")));
-	CHECK(!covers(ip("2001:db8::"), 33, ip("2001:db8:8000::1")));
-	CHECK(wayout::same_addr(ip("10.0.0.1"), ip("10.0.0.1")));
-	CHECK(!wayout::same_addr(ip("10.0.0.1"), ip("::ffff:10.0.0.1")));
-}
-
-// A full tunnel at the office: Wi-Fi's default route, our half routes, and
-// the host route we keep to the server
-void test_wayout_office()
-{
-	Ifaces m;
-	m.set(WIFI, true);
-	m.set(TUN, true, 5);
-	auto host = route(WIFI, "34.241.94.77", 32, "192.168.1.1");
-	std::vector<MIB_IPFORWARD_ROW2> t = {
-		route(WIFI, "0.0.0.0", 0, "192.168.1.1"), route(TUN, "0.0.0.0", 1, "10.90.0.1"),
-		route(TUN, "128.0.0.0", 1, "10.90.0.1"), host};
-	// ours ignored (what is to be checked), the tunnel's too: Wi-Fi's default
-	CHECK_EQ(way(t, m, {host}, "34.241.94.77"), "1 0.0.0.0/0 via 192.168.1.1");
-	MIB_IPFORWARD_ROW2 b;
-	CHECK(wayout::best(t.data(), (ULONG)t.size(), m.of(), OURS, {host}, ip("34.241.94.77"), &b));
-	CHECK(!wayout::stale(host, &b)); // the same way: keep it
-	CHECK(wayout::needs_host_route(b, ip("34.241.94.77")));
-	// without knowing it is ours, our host route is the way (and not ours to make)
-	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "1 34.241.94.77/32 via 192.168.1.1");
-	CHECK(wayout::best(t.data(), (ULONG)t.size(), m.of(), OURS, {}, ip("34.241.94.77"), &b));
-	CHECK(!wayout::needs_host_route(b, ip("34.241.94.77")));
-}
-
-// Office Wi-Fi to a phone's hotspot: on the same adapter (another gateway),
-// or on another adapter (the Wi-Fi gone)
-void test_wayout_roam()
-{
-	auto host = route(WIFI, "34.241.94.77", 32, "192.168.1.1");
-	auto half0 = route(TUN, "0.0.0.0", 1, "10.90.0.1");
-	auto half1 = route(TUN, "128.0.0.0", 1, "10.90.0.1");
-	MIB_IPFORWARD_ROW2 b;
-
-	Ifaces same;
-	same.set(WIFI, true);
-	same.set(TUN, true, 5);
-	std::vector<MIB_IPFORWARD_ROW2> t = {route(WIFI, "0.0.0.0", 0, "172.20.10.1"), half0, half1, host};
-	CHECK_EQ(way(t, same, {host}, "34.241.94.77"), "1 0.0.0.0/0 via 172.20.10.1");
-	CHECK(wayout::best(t.data(), (ULONG)t.size(), same.of(), OURS, {host}, ip("34.241.94.77"), &b));
-	CHECK(wayout::stale(host, &b)); // another gateway: move it
-
-	Ifaces other;
-	other.set(WIFI, false);
-	other.set(LTE, true, 35);
-	other.set(TUN, true, 5);
-	t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1"), route(LTE, "0.0.0.0", 0, "172.20.10.1"), half0,
-	     half1, host};
-	CHECK_EQ(way(t, other, {host}, "34.241.94.77"), "2 0.0.0.0/0 via 172.20.10.1");
-	CHECK(wayout::best(t.data(), (ULONG)t.size(), other.of(), OURS, {host}, ip("34.241.94.77"), &b));
-	CHECK(wayout::stale(host, &b)); // another adapter: move it
-
-	// no network yet: never the tunnel, nor our stale route; ours is kept
-	t = {half0, half1, host};
-	CHECK_EQ(way(t, other, {host}, "34.241.94.77"), "none");
-	CHECK(!wayout::stale(host, nullptr));
-}
-
-void test_wayout_choice()
-{
-	Ifaces m;
-	m.set(WIFI, true, 25);
-	m.set(LTE, true, 35);
-	// the longest prefix first, whatever the metric
-	std::vector<MIB_IPFORWARD_ROW2> t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1", 0),
-					     route(LTE, "34.0.0.0", 8, "172.20.10.1", 500)};
-	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "2 34.0.0.0/8 via 172.20.10.1");
-	// then the lowest metric, the route's and its interface's
-	t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1", 20), route(LTE, "0.0.0.0", 0, "172.20.10.1", 0)};
-	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "2 0.0.0.0/0 via 172.20.10.1"); // 35 < 45
-	t = {route(WIFI, "0.0.0.0", 0, "192.168.1.1", 0), route(LTE, "0.0.0.0", 0, "172.20.10.1", 0)};
-	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "1 0.0.0.0/0 via 192.168.1.1"); // 25 < 35
-	// routes that do not cover it, loopback, interfaces Windows does not know
-	auto lo = route(WIFI, "34.241.94.77", 32, "0.0.0.0");
-	lo.Loopback = TRUE;
-	t = {route(WIFI, "10.0.0.0", 8, "192.168.1.1"), lo, route(7, "0.0.0.0", 0, "10.1.1.1"),
-	     route(LTE, "0.0.0.0", 0, "172.20.10.1")};
-	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "2 0.0.0.0/0 via 172.20.10.1");
-	// a disconnected interface is no way out
-	m.set(LTE, false);
-	CHECK_EQ(way(t, m, {}, "34.241.94.77"), "none");
-	// only an own route of the same interface and prefix is ours
-	m.set(LTE, true);
-	auto ours_wifi = route(WIFI, "34.241.94.77", 32, "192.168.1.1");
-	t = {route(LTE, "34.241.94.77", 32, "172.20.10.1"), ours_wifi};
-	CHECK_EQ(way(t, m, {ours_wifi}, "34.241.94.77"), "2 34.241.94.77/32 via 172.20.10.1");
-	// IPv6
-	t = {route(WIFI, "::", 0, "fe80::1"), route(TUN, "::", 1, "fd90::1"),
-	     route(TUN, "8000::", 1, "fd90::1")};
-	CHECK_EQ(way(t, m, {}, "2001:db8::5"), "1 ::/0 via fe80::1");
-	MIB_IPFORWARD_ROW2 b = route(WIFI, "2001:db8::5", 128, "fe80::1");
-	CHECK(!wayout::needs_host_route(b, ip("2001:db8::5")));
-	b.DestinationPrefix.PrefixLength = 32; // a /32 is no IPv6 host route
-	CHECK(wayout::needs_host_route(b, ip("2001:db8::5")));
-}
-
-// ---------------------------------------------------------------------
 // NetWatch: changes, settled, become one call; ours are not the network's
 
 bool wait_for(const std::atomic<int> &n, int want, DWORD ms)
@@ -669,7 +383,7 @@ bool wait_for(const std::atomic<int> &n, int want, DWORD ms)
 
 void test_netwatch()
 {
-	const NET_LUID wifi = {WIFI}, tun = {TUN};
+	const NET_LUID wifi = {1}, tun = {9}; // Wi-Fi, our adapter
 	std::atomic<int> n{0};
 	NetWatch w([&] { n++; }, 50, 300); // settle 50 ms, 300 at most
 	CHECK(w.start(false));
@@ -913,17 +627,12 @@ int main()
 	test_helper_basics();
 	test_netset_refused();
 	test_netset_apply();
-	test_netset_wide();
 	test_netset_partial();
 	test_helper_notices();
 	test_valid_name();
 	test_check_profile();
 	test_pick();
 	test_rdp_pick();
-	test_wayout_covers();
-	test_wayout_office();
-	test_wayout_roam();
-	test_wayout_choice();
 	test_netwatch();
 	test_volume_of();
 	test_disk();
