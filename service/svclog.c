@@ -118,9 +118,17 @@ void svclog_add(struct svclog *l, const char *sid, const char *text)
 	add(l, sid, join(stamp, text));
 }
 
+/* Is @what near the start of @text: first, or after a time stamp? */
+static bool starts_as(const char *text, const char *what)
+{
+	const char *at = strstr(text, what);
+
+	return at && at - text < 40;
+}
+
 void svclog_add_uvpn(struct svclog *l, const char *text)
 {
-	bool as_ours = !strncmp(text, "uvpn-service:", 13);
+	bool as_ours = starts_as(text, "uvpn-service:") || starts_as(text, "provider:");
 
 	add(l, NULL, join(as_ours ? "uvpn: " : "", text));
 }
