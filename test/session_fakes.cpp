@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <fstream>
 
+#include "channel.h"
 #include "launch.h"
 #include "netcfg.h"
 #include "profiles.h"
@@ -120,7 +121,7 @@ std::string launch(const std::wstring &path, Uvpn *u)
 			    std::to_wstring(GetTickCount64());
 	SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
 	u->chan = CreateNamedPipeW(pipe.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
-				   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, CHAN_MAX, CHAN_MAX,
+				   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE, 1, CHANNEL_MAX, CHANNEL_MAX,
 				   0, nullptr);
 	HANDLE client = CreateFileW(pipe.c_str(), GENERIC_READ | GENERIC_WRITE, 0, &inherit,
 				    OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
@@ -160,25 +161,4 @@ void Uvpn::resume()
 	ResumeThread(thread);
 	CloseHandle(thread);
 	thread = nullptr;
-}
-
-// as launch.cpp's
-BOOL chan_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n, DWORD ms)
-{
-	OVERLAPPED ov = {};
-	ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	BOOL ok = write ? WriteFile(pipe, buf, len, nullptr, &ov)
-			: ReadFile(pipe, buf, len, nullptr, &ov);
-	if (ok || GetLastError() == ERROR_IO_PENDING) {
-		bool late = WaitForSingleObject(ov.hEvent, ms) == WAIT_TIMEOUT;
-		if (late)
-			CancelIoEx(pipe, &ov);
-		ok = GetOverlappedResult(pipe, &ov, n, TRUE);
-		if (late && !ok)
-			SetLastError(ERROR_TIMEOUT);
-	}
-	DWORD e = GetLastError();
-	CloseHandle(ov.hEvent);
-	SetLastError(e);
-	return ok;
 }

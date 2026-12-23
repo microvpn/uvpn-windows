@@ -11,6 +11,7 @@
 #include <memory>
 #include <vector>
 
+#include "channel.h"
 #include "launch.h"
 #include "profiles.h"
 #include "seat.h"
@@ -223,8 +224,8 @@ void Providers::launch_locked(const P &p)
 		return;
 	}
 	HANDLE server = nullptr, client = nullptr;
-	std::string err;
-	if (!make_channel(&server, &client, &err)) {
+	char err[400];
+	if (!channel_make(&server, &client, err, sizeof(err))) {
 		CloseHandle(tok);
 		failed(err); // it closed what it made
 		return;
@@ -336,9 +337,8 @@ void Providers::send(const P &p, const std::string &msg, unsigned launch)
 	std::lock_guard<std::mutex> w(p->write);
 	if (!p->chan || p->deaf || (launch && p->chan_launch != launch))
 		return; // gone, not reading, or an old start's channel
-	DWORD n = 0;
 	uint64_t t0 = GetTickCount64();
-	bool sent = chan_io(p->chan, true, (void *)msg.data(), (DWORD)msg.size(), &n, SEND_MS);
+	bool sent = channel_write(p->chan, msg.data(), (DWORD)msg.size(), SEND_MS);
 	uint64_t took = GetTickCount64() - t0;
 	// events; a reply is logged with its request
 	if (!launch)
@@ -387,7 +387,7 @@ void Providers::reader(P p, HANDLE chan, unsigned launch)
 		std::vector<char> buf(PROVIDER_MAX);
 		for (;;) {
 			DWORD n = 0;
-			if (!chan_io(chan, false, buf.data(), (DWORD)buf.size(), &n))
+			if (!channel_read(chan, buf.data(), (DWORD)buf.size(), &n, INFINITE))
 				break;
 			std::string msg(buf.data(), n);
 			// the profile check, the slow part, before the lock
