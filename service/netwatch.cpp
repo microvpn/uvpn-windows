@@ -12,10 +12,12 @@ bool NetWatch::start(bool watch)
 	quit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (!ev_ || !quit_)
 		return false;
-	if (watch &&
-	    (NotifyRouteChange2(AF_UNSPEC, on_route, this, FALSE, &route_h_) != NO_ERROR ||
-	     NotifyUnicastIpAddressChange(AF_UNSPEC, on_addr, this, FALSE, &addr_h_) != NO_ERROR)) {
+	DWORD e = watch ? NotifyRouteChange2(AF_UNSPEC, on_route, this, FALSE, &route_h_) : NO_ERROR;
+	if (watch && e == NO_ERROR)
+		e = NotifyUnicastIpAddressChange(AF_UNSPEC, on_addr, this, FALSE, &addr_h_);
+	if (e != NO_ERROR) {
 		stop();
+		SetLastError(e); // for the caller's log
 		return false;
 	}
 	thread_ = std::thread([this] { run(); });
