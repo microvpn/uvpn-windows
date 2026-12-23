@@ -517,9 +517,8 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 	std::lock_guard<std::mutex> l(mu_);
 	if (epoch_ != epoch)
 		return;
-	std::replace(pending.begin(), pending.end(), '\0', '?');
 	if (!pending.empty() && !cutting)
-		svclog_add_uvpn(&log_, pending.c_str());
+		uvpn_line_locked(pending);
 	out_done_ = epoch;
 	cv_.notify_all();
 }

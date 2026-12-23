@@ -186,7 +186,9 @@ void test_last_lines()
 	CHECK(logged("line 2999\n"));
 	CHECK(logged("reading the key failed\n"));
 	CHECK(logged("exited with code 3"));
-	CHECK(session.tunnel().died != 0);
+	// through uvpn_refusal(), which cleans it
+	CHECK(session.tunnel().died_why ==
+	      "refused: reading the key failed (uvpn stopped). See Show log.");
 }
 
 // Refused at start: its last two lines say why
