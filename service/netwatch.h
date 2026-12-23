@@ -1,63 +1,64 @@
-// SPDX-License-Identifier: MPL-2.0
-// uvpn-service: the system's network changed (routes or addresses, as on
-// another Wi-Fi, a cable plugged in, a resume from sleep).
-//
-// Copyright (C) 2026 OpenVPN Inc.
-// Author: Lev Stipakov <lev@lestisoftware.fi>
-//
-// Windows tells of each route and address added, changed or removed, from a
-// thread of its own and many in a row; NetWatch waits until they stop for a
-// second (five at most), then calls back once, from its own thread.  Changes
-// on our adapter are ignored: uvpn makes those itself.
-
-#pragma once
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * uvpn-service: the system's network changed (routes or addresses, as on
+ * another Wi-Fi, a cable plugged in, a resume from sleep)
+ *
+ * Windows tells of each route and address added, changed or removed, from
+ * a thread of its own and many in a row; netwatch waits until they stop for
+ * a second (five at most), then calls back once, from its own thread.
+ * Changes on our adapter are ignored: uvpn makes those itself.
+ *
+ * Copyright (C) 2026 OpenVPN Inc.
+ * Author: Lev Stipakov <lev@lestisoftware.fi>
+ */
+#ifndef UVPN_NETWATCH_H
+#define UVPN_NETWATCH_H
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
 
-#include <atomic>
-#include <functional>
-#include <thread>
+#include <stdbool.h>
 
-class NetWatch {
-public:
-	using Changed = std::function<void()>;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-	// Quiet time before @changed is called, and the longest wait for it
-	static constexpr DWORD SETTLE_MS = 1000;
-	static constexpr DWORD SETTLE_MAX_MS = 5000;
+/* Quiet time before the call, and the longest wait for it */
+#define NETWATCH_SETTLE_MS     1000
+#define NETWATCH_SETTLE_MAX_MS 5000
 
-	explicit NetWatch(Changed changed, DWORD settle_ms = SETTLE_MS,
-			  DWORD settle_max_ms = SETTLE_MAX_MS)
-		: changed_(std::move(changed)), settle_ms_(settle_ms), settle_max_ms_(settle_max_ms)
-	{
-	}
-	~NetWatch() { stop(); }
+typedef void (*netwatch_fn)(void *ctx);
 
-	// False if Windows would not tell of changes (logged by the caller).
-	// Without @watch, only note() tells of them (the tests).
-	bool start(bool watch = true);
-	void stop();
-
-	// Our adapter, whose changes are not the network's; 0: none
-	void ignore(NET_LUID luid) { ignore_ = luid.Value; }
-
-	// A route or address on @luid changed: what Windows' callbacks call
-	void note(const NET_LUID &luid, MIB_NOTIFICATION_TYPE t);
-
-private:
-	static void WINAPI on_route(void *ctx, MIB_IPFORWARD_ROW2 *row, MIB_NOTIFICATION_TYPE t);
-	static void WINAPI on_addr(void *ctx, MIB_UNICASTIPADDRESS_ROW *row,
-				   MIB_NOTIFICATION_TYPE t);
-	void run();
-
-	Changed changed_;
-	DWORD settle_ms_, settle_max_ms_;
-	std::atomic<ULONG64> ignore_{0};
-	HANDLE ev_ = nullptr;   // auto-reset: something changed
-	HANDLE quit_ = nullptr; // manual-reset: stop()
-	HANDLE route_h_ = nullptr, addr_h_ = nullptr;
-	std::thread thread_;
+struct netwatch {
+	netwatch_fn changed;
+	void *ctx;
+	DWORD settle_ms, settle_max_ms;
+	volatile LONG64 ignore; /* our adapter's LUID; 0: none */
+	HANDLE ev;		/* auto-reset: something changed */
+	HANDLE quit;		/* manual-reset: netwatch_stop() */
+	HANDLE route_h, addr_h; /* Windows' notifications */
+	HANDLE thread;
 };
+
+void netwatch_init(struct netwatch *w, netwatch_fn changed, void *ctx, DWORD settle_ms,
+		   DWORD settle_max_ms);
+
+/* NO_ERROR, or why Windows does not tell of changes.  Without @watch only
+ * netwatch_note() tells of them (the tests). */
+DWORD netwatch_start(struct netwatch *w, bool watch);
+/* No call is made once this returns */
+void netwatch_stop(struct netwatch *w);
+
+/* Our adapter, whose changes are not the network's */
+void netwatch_ignore(struct netwatch *w, NET_LUID luid);
+
+/* A route or address on @luid changed: what Windows' callbacks call */
+void netwatch_note(struct netwatch *w, NET_LUID luid, MIB_NOTIFICATION_TYPE t);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* UVPN_NETWATCH_H */

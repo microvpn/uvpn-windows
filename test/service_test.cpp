@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Unit tests for uvpn-service: what it takes from uvpn (Helper, which
 // assumes uvpn is compromised), from users (profiles and their names), the
-// message format both use, the network watcher (NetWatch), and the disk
+// message format both use, the network watcher (netwatch), and the disk
 // encryption read for the provider (Disk).  wayout has its own,
 // wayout_test.c.  Run by "meson test".
 //
@@ -442,7 +442,7 @@ void test_uvpn_refusal()
 }
 
 // ---------------------------------------------------------------------
-// NetWatch: changes, settled, become one call; ours are not the network's
+// netwatch: changes, settled, become one call; ours are not the network's
 
 bool wait_for(const std::atomic<int> &n, int want, DWORD ms)
 {
@@ -456,17 +456,19 @@ void test_netwatch()
 {
 	const NET_LUID wifi = {1}, tun = {9}; // Wi-Fi, our adapter
 	std::atomic<int> n{0};
-	NetWatch w([&] { n++; }, 50, 300); // settle 50 ms, 300 at most
-	CHECK(w.start(false));
+	netwatch w;
+	netwatch_init(&w, [](void *n) { ++*(std::atomic<int> *)n; }, &n, 50,
+		      300); // settle 50 ms, 300 at most
+	CHECK(netwatch_start(&w, false) == NO_ERROR);
 
-	w.note(wifi, MibAddInstance);
+	netwatch_note(&w, wifi, MibAddInstance);
 	CHECK(wait_for(n, 1, 1000));
 	Sleep(150);
 	CHECK(n == 1); // once
 
 	// a burst is one change
 	for (int i = 0; i < 5; i++) {
-		w.note(wifi, i % 2 ? MibDeleteInstance : MibParameterNotification);
+		netwatch_note(&w, wifi, i % 2 ? MibDeleteInstance : MibParameterNotification);
 		Sleep(10);
 	}
 	CHECK(wait_for(n, 2, 1000));
@@ -476,7 +478,7 @@ void test_netwatch()
 	// changes that never stop are still told of, every 300 ms at most
 	ULONGLONG end = GetTickCount64() + 800;
 	while (GetTickCount64() < end) {
-		w.note(wifi, MibParameterNotification);
+		netwatch_note(&w, wifi, MibParameterNotification);
 		Sleep(10);
 	}
 	CHECK(n >= 3);
@@ -485,24 +487,24 @@ void test_netwatch()
 	int settled = n;
 
 	// our adapter's changes, and the first notification, are not the network's
-	w.ignore(tun);
-	w.note(tun, MibAddInstance);
-	w.note(wifi, MibInitialNotification);
+	netwatch_ignore(&w, tun);
+	netwatch_note(&w, tun, MibAddInstance);
+	netwatch_note(&w, wifi, MibInitialNotification);
 	Sleep(200);
 	CHECK(n == settled);
-	w.note(wifi, MibAddInstance); // others still are
+	netwatch_note(&w, wifi, MibAddInstance); // others still are
 	CHECK(wait_for(n, settled + 1, 1000));
 	Sleep(150);
 
 	// stopped while waiting: no call, and no hang
 	settled = n;
-	w.note(wifi, MibAddInstance);
+	netwatch_note(&w, wifi, MibAddInstance);
 	ULONGLONG t0 = GetTickCount64();
-	w.stop();
+	netwatch_stop(&w);
 	CHECK(GetTickCount64() - t0 < 1000);
 	Sleep(150);
 	CHECK(n == settled);
-	w.note(wifi, MibAddInstance); // after stop(): nothing
+	netwatch_note(&w, wifi, MibAddInstance); // after stop(): nothing
 	Sleep(100);
 	CHECK(n == settled);
 }
