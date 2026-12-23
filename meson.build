@@ -131,6 +131,22 @@ test('service', executable('uvpn-service-test',
                          cpp.find_library('wbemuuid'), cpp.find_library('wtsapi32'),
                          netset_dep]))
 
+# The session: how a tunnel starts and ends, with a stand-in for uvpn and for
+# the network.  A process per test: they wait for timeouts, at the same time
+session_test = executable('uvpn-session-test',
+  'test/session_test.cpp', 'test/session_fakes.cpp', 'test/session_child.c',
+  'service/session.cpp', 'service/netwatch.cpp', 'service/helper.c', 'service/msg.c',
+  include_directories : [common_inc, include_directories('service')],
+  c_args              : win_args,
+  cpp_args            : win_args,
+  dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ws2_32'),
+                         cpp.find_library('iphlpapi'), netset_dep])
+foreach t : ['disconnect', 'cancel', 'ignores-stop', 'closes-channel', 'never-reads',
+             'slow-net-set', 'cancel-in-net-set', 'last-lines', 'refuses', 'shutdown',
+             'connect-while-stopping']
+  test('session ' + t, session_test, args : [t], timeout : 60)
+endforeach
+
 # What a net-set puts in force: its routes, the addresses kept outside
 test('plan', executable('uvpn-plan-test',
   'test/plan_test.c', 'service/plan.c', 'service/wayout.c',
