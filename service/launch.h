@@ -18,8 +18,6 @@
 
 #include <string>
 
-constexpr DWORD CHAN_MAX = 64 * 1024; // a message on uvpn's channel
-
 // A uvpn, started for one session
 struct Uvpn {
 	HANDLE proc = nullptr;   // the process
@@ -41,12 +39,5 @@ struct Uvpn {
 // adapter is then ours (uvpn has its device open).
 std::string launch(const std::wstring &path, Uvpn *u);
 
-// A channel: a message-mode pipe open to SYSTEM only, both ends ours and
-// overlapped; the client's inheritable
-bool make_channel(HANDLE *server, HANDLE *client, std::string *err);
 // A handle as a command line takes it
 std::wstring handle_arg(HANDLE h);
-
-// An overlapped read or write on the channel, waiting at most @ms for it
-// (then failing with ERROR_TIMEOUT).
-BOOL chan_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n, DWORD ms = INFINITE);

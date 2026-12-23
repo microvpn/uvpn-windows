@@ -10,6 +10,7 @@
 #include <chrono>
 #include <thread>
 
+#include "channel.h"
 #include "helper.h"
 
 #include <memory>
@@ -346,9 +347,8 @@ void Session::update_state_locked()
 // take it in time (and so would hold up the service) is killed.
 void Session::send_locked(const std::string &msg)
 {
-	DWORD n;
-	if (uvpn_.chan && !chan_io(uvpn_.chan, true, (void *)msg.data(), (DWORD)msg.size(), &n,
-				   CHAN_SEND_MS)) {
+	if (uvpn_.chan &&
+	    !channel_write(uvpn_.chan, msg.data(), (DWORD)msg.size(), CHAN_SEND_MS)) {
 		DWORD e = GetLastError();
 		if (e != ERROR_NO_DATA && e != ERROR_BROKEN_PIPE) {
 			say("uvpn-service: uvpn does not read its channel (" +
@@ -405,11 +405,11 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 	helper_init(h.get(), &net_, [](void *self, const struct msg *m) {
 		static_cast<Session *>(self)->notice_locked(*m);
 	}, this);
-	std::vector<char> buf(CHAN_MAX);
+	std::vector<char> buf(CHANNEL_MAX);
 	char out[4096];
 	for (;;) {
 		DWORD n = 0;
-		if (!chan_io(chan, false, buf.data(), (DWORD)buf.size(), &n)) {
+		if (!channel_read(chan, buf.data(), (DWORD)buf.size(), &n, INFINITE)) {
 			DWORD e = GetLastError();
 			std::lock_guard<std::mutex> l(mu_);
 			if (epoch_ == epoch && e == ERROR_MORE_DATA)

@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "channel.h"
 #include "launch.h"
 #include "profiles.h"
 #include "sd.h"
@@ -137,51 +138,6 @@ std::vector<wchar_t> environment_with(const std::wstring &add)
 	return env;
 }
 
-// The channel: a message-mode pipe under a fresh name, one instance, open
-// to SYSTEM only.  We connect its client end ourselves, for uvpn to
-// inherit, so nobody else can.
-} // namespace
-
-bool make_channel(HANDLE *server, HANDLE *client, std::string *err)
-{
-	GUID g;
-	wchar_t gs[64];
-	CoCreateGuid(&g);
-	StringFromGUID2(g, gs, ARRAYSIZE(gs));
-	std::wstring name = L"\\\\.\\pipe\\uvpn-helper-" + std::wstring(gs);
-	Sd sd(L"D:P(A;;GA;;;SY)");
-	if (!sd.valid()) {
-		*err = "the channel's security descriptor: " + util::win_error(GetLastError());
-		return false;
-	}
-	*server = CreateNamedPipeW(name.c_str(),
-				   PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED |
-					   FILE_FLAG_FIRST_PIPE_INSTANCE,
-				   PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
-					   PIPE_REJECT_REMOTE_CLIENTS,
-				   1, CHAN_MAX, CHAN_MAX, 0, &sd.sa);
-	if (*server == INVALID_HANDLE_VALUE) {
-		*err = "creating the channel: " + util::win_error(GetLastError());
-		return false;
-	}
-	SECURITY_ATTRIBUTES inh{sizeof(inh), nullptr, TRUE};
-	// overlapped, as uvpn uses it
-	*client = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, &inh, OPEN_EXISTING,
-			      FILE_FLAG_OVERLAPPED, nullptr);
-	DWORD mode = PIPE_READMODE_MESSAGE;
-	if (*client == INVALID_HANDLE_VALUE ||
-	    !SetNamedPipeHandleState(*client, &mode, nullptr, nullptr)) {
-		*err = "opening the channel: " + util::win_error(GetLastError());
-		if (*client != INVALID_HANDLE_VALUE)
-			CloseHandle(*client);
-		CloseHandle(*server);
-		return false;
-	}
-	return true;
-}
-
-namespace {
-
 // What starting uvpn takes, besides its output pipe
 struct Start {
 	std::wstring cmd;
@@ -215,9 +171,10 @@ struct Start {
 std::string prepare(const std::wstring &path, Start *st)
 {
 	std::string err;
+	char why[400];
 	HANDLE client;
-	if (!make_channel(&st->chan, &client, &err))
-		return err;
+	if (!channel_make(&st->chan, &client, why, sizeof(why)))
+		return why;
 	st->inherit.push_back(client);
 
 	SECURITY_ATTRIBUTES inh{sizeof(inh), nullptr, TRUE};
@@ -267,26 +224,6 @@ std::string prepare(const std::wstring &path, Start *st)
 }
 
 } // namespace
-
-BOOL chan_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n, DWORD ms)
-{
-	OVERLAPPED ov = {};
-	ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-	BOOL ok = write ? WriteFile(pipe, buf, len, nullptr, &ov)
-			: ReadFile(pipe, buf, len, nullptr, &ov);
-	if (ok || GetLastError() == ERROR_IO_PENDING) {
-		bool late = WaitForSingleObject(ov.hEvent, ms) == WAIT_TIMEOUT;
-		if (late)
-			CancelIoEx(pipe, &ov);
-		ok = GetOverlappedResult(pipe, &ov, n, TRUE);
-		if (late && !ok)
-			SetLastError(ERROR_TIMEOUT);
-	}
-	DWORD e = GetLastError();
-	CloseHandle(ov.hEvent);
-	SetLastError(e);
-	return ok;
-}
 
 void Uvpn::resume()
 {

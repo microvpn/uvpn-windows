@@ -14,7 +14,7 @@
 #include <vector>
 
 #include "fake_uvpn.h"
-#include "launch.h"
+#include "channel.h"
 #include "profiles.h"
 #include "proto.h"
 #include "util.h"
@@ -139,8 +139,8 @@ int fake_uvpn(int argc, wchar_t **argv)
 		std::string one = r;
 		std::replace(one.begin(), one.end(), '\n', ' ');
 		say("> " + one);
-		if (!chan_io(chan, true, r.data(), (DWORD)r.size(), &n) ||
-		    !chan_io(chan, false, reply.data(), (DWORD)reply.size(), &n)) {
+		if (!channel_write(chan, r.data(), (DWORD)r.size(), INFINITE) ||
+		    !channel_read(chan, reply.data(), (DWORD)reply.size(), &n, INFINITE)) {
 			say("channel: " + util::win_error(GetLastError()));
 			return 1;
 		}
@@ -149,7 +149,7 @@ int fake_uvpn(int argc, wchar_t **argv)
 		say("< " + rep);
 	}
 	// until the service says stop
-	while (chan_io(chan, false, reply.data(), (DWORD)reply.size(), &n)) {
+	while (channel_read(chan, reply.data(), (DWORD)reply.size(), &n, INFINITE)) {
 		std::string ev(reply.data(), n);
 		std::replace(ev.begin(), ev.end(), '\n', ' ');
 		say("event: " + ev);
