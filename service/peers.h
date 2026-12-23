@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * uvpn-service: what uvpn reports of its peers (its notices, checked by
- * helper.c), kept for the GUI's status.  No I/O, no lock and no clock in it:
- * the caller passes the time (GetTickCount64()).
+ * helper.c), kept for the GUI's status: each peer's state, and the sign-in
+ * a server waits for.  No I/O, no lock and no clock in it: the caller
+ * passes the time (GetTickCount64()).
  *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -21,7 +22,7 @@ extern "C" {
 #endif
 
 #define PEERS_MAX 64   /* shown; uvpn does not get to grow the status without bound */
-#define PEERS_LOG 512  /* a line for the log */
+#define PEERS_LOG 2600 /* a line for the log: room for a sign-in's URL */
 
 struct peer {
 	char name[129], kind[8], state[12];
@@ -34,10 +35,21 @@ struct peer {
 	uint64_t retry_at; /* down: when uvpn tries again; 0: unknown */
 };
 
+/* A server that asks the user to sign in: a page to open (url), or a
+ * question (challenge) */
+struct signin {
+	char name[129], peer[129];
+	char url[2049], challenge[513];
+	bool echo;	/* the answer may be shown as it is typed */
+	uint64_t seq;	/* changes with each new one */
+	uint64_t until; /* then uvpn has given up on it */
+};
+
 struct peers {
 	struct peer list[PEERS_MAX]; /* in the profile's order */
 	int n;
 	bool full; /* there are more, and the log says so */
+	struct signin signin;
 };
 
 /* None, as before a tunnel and after it.  Zeroed memory is that too */
@@ -52,6 +64,12 @@ bool peers_any_up(const struct peers *p);
 /* The status's peer= for peer @i (common/proto.h); the caller frees it.
  * NULL if out of memory */
 char *peers_status(const struct peers *p, int i, uint64_t now);
+
+/* Is a sign-in still waiting: not answered, not timed out, its server
+ * neither up nor gone? */
+bool peers_signin_pending(const struct peers *p, uint64_t now);
+/* It is answered */
+void peers_signin_done(struct peers *p);
 
 #ifdef __cplusplus
 }

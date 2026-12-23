@@ -202,16 +202,60 @@ char *peers_status(const struct peers *p, int i, uint64_t now)
 }
 
 /* ------------------------------------------------------------------ */
+/* the sign-in */
+
+static void notice_signin(struct peers *p, const struct msg *m, uint64_t now, char *log)
+{
+	struct signin *s = &p->signin;
+	unsigned long secs = strtoul(field(m, "timeout"), NULL, 10);
+
+	copy(s->name, field(m, "name"));
+	copy(s->peer, field(m, "peer"));
+	copy(s->url, field(m, "url"));
+	copy(s->challenge, s->url[0] ? "" : field(m, "challenge"));
+	s->echo = !strcmp(field(m, "echo"), "1");
+	s->until = now + (secs ? secs : 300) * 1000ULL;
+	s->seq++;
+	snprintf(log, PEERS_LOG, "uvpn-service: %s needs authentication: %s", s->name,
+		 s->url[0] ? s->url : "a challenge");
+}
+
+/* The peer that waits for the user got through, or gave up */
+static bool settles_signin(const struct peers *p, const struct msg *m)
+{
+	const char *state = field(m, "state");
+	const char *who = p->signin.peer[0] ? p->signin.peer : p->signin.name;
+
+	return strcmp(state, "connecting") && strcmp(state, "waiting") &&
+	       !strcmp(field(m, "peer"), who);
+}
+
+bool peers_signin_pending(const struct peers *p, uint64_t now)
+{
+	return (p->signin.url[0] || p->signin.challenge[0]) && now < p->signin.until;
+}
+
+void peers_signin_done(struct peers *p)
+{
+	p->signin.url[0] = p->signin.challenge[0] = 0;
+}
+
+/* ------------------------------------------------------------------ */
 
 void peers_notice(struct peers *p, const struct msg *m, uint64_t now, char log[PEERS_LOG])
 {
 	const char *op = field(m, "op");
 
 	log[0] = 0;
-	if (!strcmp(op, "notice-peer"))
+	if (!strcmp(op, "notice-peer")) {
+		if (settles_signin(p, m))
+			peers_signin_done(p);
 		notice_peer(p, m, now, log);
-	else if (!strcmp(op, "notice-stats"))
+	} else if (!strcmp(op, "notice-stats")) {
 		notice_stats(p, m, now);
+	} else if (!strcmp(op, "notice-auth-pending")) {
+		notice_signin(p, m, now, log);
+	}
 }
 
 void peers_clear(struct peers *p)
@@ -221,4 +265,5 @@ void peers_clear(struct peers *p)
 	memset(p->list, 0, sizeof(p->list));
 	p->n = 0;
 	p->full = false;
+	peers_signin_done(p); /* its seq goes on: the GUI shows each one once */
 }

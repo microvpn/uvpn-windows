@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * Tests for what uvpn reports of its peers (peers.h): the status made of
- * it, and the lines for the log.
+ * it, the lines for the log, and the sign-in.
  *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -118,10 +118,76 @@ static void test_list(void)
 	peers_clear(&p);
 }
 
+/* A sign-in waits until its server gets through or gives up, it is
+ * answered, or it times out */
+static void test_signin(void)
+{
+	CHECK(!peers_signin_pending(&p, 0));
+	CHECK_STR(notice(1000, "op=notice-auth-pending\nname=corp\npeer=a\nurl=https://x.test/\n"
+			       "challenge=not both\ntimeout=60\n"),
+		  "uvpn-service: corp needs authentication: https://x.test/");
+	CHECK(p.signin.seq == 1 && !p.signin.challenge[0]);
+	CHECK(peers_signin_pending(&p, 60999) && !peers_signin_pending(&p, 61000));
+
+	notice(2000, "op=notice-peer\npeer=a\nkind=server\nstate=waiting\n");
+	notice(2000, "op=notice-peer\npeer=b\nkind=server\nstate=up\n"); /* another */
+	CHECK(peers_signin_pending(&p, 2000));
+	notice(2000, "op=notice-peer\npeer=a\nkind=server\nstate=up\n");
+	CHECK(!peers_signin_pending(&p, 2000));
+
+	/* no peer named: the server's own name; no timeout: 5 minutes */
+	CHECK_STR(notice(3000, "op=notice-auth-pending\nname=b\nchallenge=PIN?\necho=1\n"),
+		  "uvpn-service: b needs authentication: a challenge");
+	CHECK(p.signin.seq == 2 && p.signin.echo);
+	CHECK_STR(p.signin.challenge, "PIN?");
+	CHECK(peers_signin_pending(&p, 302999) && !peers_signin_pending(&p, 303000));
+	notice(4000, "op=notice-peer\npeer=b\nkind=server\nstate=down\n");
+	CHECK(!peers_signin_pending(&p, 4000));
+
+	notice(5000, "op=notice-auth-pending\nname=b\nchallenge=PIN?\n");
+	peers_signin_done(&p);
+	CHECK(!peers_signin_pending(&p, 5000));
+	peers_clear(&p);
+	CHECK(p.signin.seq == 3); /* the GUI shows each once */
+}
+
+/* The longest values helper.c lets through are kept whole */
+static void test_longest(void)
+{
+	static char text[4096], want[4096];
+	char name[129], url[2049], question[513], remote[301];
+
+	memset(name, 'n', 128), name[128] = 0;
+	memset(url, 'u', 2048), url[2048] = 0;
+	memset(question, 'q', 512), question[512] = 0;
+	memset(remote, 'r', 300), remote[300] = 0;
+	peers_clear(&p);
+	snprintf(text, sizeof(text),
+		 "op=notice-peer\npeer=%s\nkind=server\nstate=waiting\nremote=%s\n", name,
+		 remote);
+	snprintf(want, sizeof(want), "uvpn-service: peer %s: waiting (%s)", name, remote);
+	CHECK_STR(notice(1, text), want);
+	snprintf(want, sizeof(want), "%s kind=server state=waiting remote=%s", name, remote);
+	CHECK_STR(status(0, 1), want);
+
+	snprintf(text, sizeof(text), "op=notice-auth-pending\nname=%s\npeer=%s\nurl=%s\n", name,
+		 name, url);
+	snprintf(want, sizeof(want), "uvpn-service: %s needs authentication: %s", name, url);
+	CHECK_STR(notice(1, text), want);
+	CHECK_STR(p.signin.peer, name);
+	CHECK_STR(p.signin.url, url);
+	snprintf(text, sizeof(text), "op=notice-auth-pending\nname=a\nchallenge=%s\n", question);
+	notice(1, text);
+	CHECK_STR(p.signin.challenge, question);
+	peers_clear(&p);
+}
+
 int main(void)
 {
 	test_states();
 	test_list();
+	test_signin();
+	test_longest();
 	printf("peers: %d failed\n", failed);
 	return failed != 0;
 }
