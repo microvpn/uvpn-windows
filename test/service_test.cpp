@@ -414,6 +414,33 @@ void test_check_profile()
 	CHECK_EQ(check_profile(std::string(MAX_PROFILE, '#')), "");
 }
 
+// What uvpn said as it ended, for the user
+void test_uvpn_refusal()
+{
+	const char *t = "2026-12-20 13:54:16.224 ";
+	std::string ignored = std::string(t) + "config-handle:1: ignoring unsupported option 'client'\n";
+	// a reason, then the line it is about
+	CHECK_EQ(uvpn_refusal(ignored + t + "config: 'ca FILE' is not allowed in a profile from the "
+					   "helper: give it inline\n" + t +
+			      "config-handle:3: in option 'ca'\n"),
+		 "line 3: 'ca FILE' is not allowed in a profile from the helper: give it inline");
+	// a reason without a line (a block's, or the whole profile's)
+	CHECK_EQ(uvpn_refusal(ignored + t + "uvpn: tls-crypt is required\n"), "tls-crypt is required");
+	CHECK_EQ(uvpn_refusal(std::string(t) + "config: <pull>: unknown directive 'x'\r\n"),
+		 "<pull>: unknown directive 'x'");
+	// a line of its own
+	CHECK_EQ(uvpn_refusal(std::string(t) + "config-handle:7: bad fingerprint\n"),
+		 "line 7: bad fingerprint");
+	// nothing said: still a reason
+	CHECK_EQ(uvpn_refusal(""), "uvpn refused the profile");
+	CHECK_EQ(uvpn_refusal("\n\n"), "uvpn refused the profile");
+	// printable and short, whatever it sends
+	CHECK_EQ(uvpn_refusal(std::string(t) + "config: 'dev \x1b[31m\xe2\x80\xae'\n"), "'dev ?[31m???'");
+	CHECK(uvpn_refusal(std::string(t) + std::string(5000, 'x') + "\n").size() == 300);
+	// a line number that is not one is text
+	CHECK_EQ(uvpn_refusal("config-handle:x: y\n"), "config-handle:x: y");
+}
+
 // ---------------------------------------------------------------------
 // NetWatch: changes, settled, become one call; ours are not the network's
 
@@ -675,6 +702,7 @@ int main()
 	test_helper_notices();
 	test_valid_name();
 	test_check_profile();
+	test_uvpn_refusal();
 	test_pick();
 	test_rdp_pick();
 	test_netwatch();

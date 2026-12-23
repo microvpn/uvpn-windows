@@ -243,6 +243,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	started_ = GetTickCount64();
 	first_line_ = false;
 	last_problem_.clear();
+	last_lines_.clear();
 
 	// the provider's lines since the last tunnel ended lead up to this
 	// one (its sign-in): kept
@@ -727,6 +728,10 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 				bool stamped = line.size() > 24 && line[4] == '-' && line[23] == ' ';
 				last_problem_ = stamped ? line.substr(24) : line;
 			}
+			// the last two, short: what it said as it ended (uvpn_refusal())
+			last_lines_ += line.substr(0, 512) + "\n";
+			if (std::count(last_lines_.begin(), last_lines_.end(), '\n') > 2)
+				last_lines_.erase(0, last_lines_.find('\n') + 1);
 			append_locked(line);
 		}
 	}
@@ -778,9 +783,15 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 	// not asked to stop: it ended by itself
 	if (state_ != State::disconnecting) {
 		died_ = epoch;
-		died_why_ = last_problem_.empty() ? "uvpn stopped unexpectedly (exit code " +
-							    std::to_string(code) + "). See Show log."
-						  : last_problem_ + " (uvpn stopped). See Show log.";
+		// a problem it named; else, if it ended before it had a peer to
+		// report, what it said last (a profile it refused, a key that
+		// does not load: uvpn_refusal())
+		std::string why = !last_problem_.empty() ? uvpn_refusal(last_problem_)
+				  : code && peers_.empty() && !last_lines_.empty() ? uvpn_refusal(last_lines_)
+								  : "";
+		died_why_ = why.empty() ? "uvpn stopped unexpectedly (exit code " +
+						  std::to_string(code) + "). See Show log."
+					: why + " (uvpn stopped). See Show log.";
 	}
 	end_locked();
 }

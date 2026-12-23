@@ -32,3 +32,8 @@ std::vector<std::string> list_profiles(); // sorted
 
 // Is @text a profile the service may give uvpn?  An error, or "".
 std::string check_profile(const std::string &text);
+
+// What uvpn said as it ended by itself (a profile it refused at start, a
+// key that does not load): its reason, as one line for the user ("line
+// N: ..." when it named the profile's line), printable and short
+std::string uvpn_refusal(const std::string &out);
