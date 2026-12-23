@@ -721,6 +721,7 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 					      std::to_string(GetTickCount64() - started_) +
 					      " ms after it was let run");
 			}
+			std::replace(line.begin(), line.end(), '\0', '?');
 			// for people only: no events in it.  Not to pass for ours either.
 			if (line.rfind("uvpn-service:", 0) == 0)
 				line = "uvpn: " + line;
@@ -742,6 +743,7 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 	std::lock_guard<std::mutex> l(mu_);
 	if (epoch_ != epoch)
 		return;
+	std::replace(pending.begin(), pending.end(), '\0', '?');
 	if (!pending.empty() && !cutting)
 		append_locked(pending);
 	out_done_ = epoch;
