@@ -93,7 +93,10 @@ static void test_uvpn_as_ours(void)
 {
 	svclog_begin(&l, 102, "A", PATH);
 	svclog_add_uvpn(&l, "uvpn-service: x");
-	CHECK(is(read_as("A", false, 0), "uvpn: uvpn-service: x\n"));
+	svclog_add_uvpn(&l, "provider: y");
+	svclog_add_uvpn(&l, "2026-12-23 10:00:00.000 provider: z");
+	CHECK(is(read_as("A", false, 0), "uvpn: uvpn-service: x\nuvpn: provider: y\n"
+		 "uvpn: 2026-12-23 10:00:00.000 provider: z\n"));
 }
 
 /* A new tunnel keeps the provider's lines since the last one ended */
