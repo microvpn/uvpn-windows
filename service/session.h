@@ -16,8 +16,6 @@
 #include <windows.h>
 
 #include <condition_variable>
-#include <deque>
-#include <fstream>
 #include <map>
 #include <mutex>
 #include <set>
@@ -30,7 +28,7 @@
 #include "netcfg.h"
 #include "netwatch.h"
 #include "proto.h"
-
+#include "svclog.h"
 
 class Session {
 public:
@@ -40,8 +38,9 @@ public:
 	Session()
 	{
 		netcfg_init(&net_, [](void *self, const char *line) {
-			static_cast<Session *>(self)->append_locked(line);
+			static_cast<Session *>(self)->say(line);
 		}, this);
+		svclog_init(&log_, epoch_);
 	}
 
 	// Service start: undo what a crashed run left
@@ -111,8 +110,8 @@ private:
 				const std::string &sid);
 	// May @c see and steer the session (the current one, or the last)?
 	bool may_locked(const Caller &c) const;
-	uint64_t first_seq() const { return log_.empty() ? next_seq_ : log_.front().seq; }
-	void append_locked(const std::string &line, const std::string &sid = {});
+	// A line of the service's, "uvpn-service: ...", in the tunnel's log
+	void say(const std::string &line) { svclog_add(&log_, nullptr, line.c_str()); }
 	void log_slow_locked(uint64_t ms);
 	bool auth_pending_locked();
 	void auth_clear_locked();
@@ -132,7 +131,7 @@ private:
 	void watcher(HANDLE proc, uint64_t epoch);
 
 	std::mutex mu_;
-	std::condition_variable cv_; // a line was added, or a new session began
+	std::condition_variable cv_; // out_done_ changed
 	bool stopping_ = false;      // stop_waiting()
 	State state_ = State::disconnected;
 	std::string active_; // the profile
@@ -151,14 +150,7 @@ private:
 	std::string auth_name_, auth_peer_, auth_url_, auth_challenge_;
 	bool auth_echo_ = false;
 	uint64_t auth_seq_ = 0, auth_until_ = 0;
-	// A line, and whose: none for the tunnel's (the tunnel's owner sees
-	// them), a SID for its provider's (only that user sees them)
-	struct Line {
-		uint64_t seq;
-		std::string text, sid;
-	};
-	std::deque<Line> log_;
-	uint64_t ended_seq_ = 0; // the first line after the last tunnel ended
+	svclog log_; // has a lock of its own
 	// starts from the clock, so a restarted service never repeats an
 	// epoch a client saw: the log view starts over on a new one
 	static uint64_t first_epoch()
@@ -172,9 +164,7 @@ private:
 	// uvpn's last line that says something failed, for why it ended
 	std::string last_problem_;
 	std::string last_lines_; // uvpn's last two lines: why it ended by itself
-	uint64_t next_seq_ = 1, epoch_ = first_epoch();
-	std::ofstream file_;
-	uint64_t file_bytes_ = 0; // written to file_ since it was last started
+	uint64_t epoch_ = first_epoch();
 	unsigned refused_ = 0;    // uvpn's requests refused this session
 	// used with mu_ held, as is all of netcfg
 	netcfg net_;

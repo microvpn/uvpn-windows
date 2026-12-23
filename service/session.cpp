@@ -28,12 +28,8 @@ std::wstring managed_conf()
 	return data_dir() + L"\\managed.conf";
 }
 
-constexpr size_t LOG_LINES = 5000;
-constexpr uint64_t LOG_FILE_MAX = 8 << 20; // a session's log: two files at most this size
 constexpr size_t MAX_LINE = 4096;            // of uvpn's output; the rest is cut
 constexpr unsigned MAX_REFUSALS_LOGGED = 100; // a session's refused requests
-constexpr size_t LOG_REPLY = 256 * 1024;
-constexpr DWORD LOG_WAIT_MAX_MS = 10000;
 constexpr size_t MAX_PEERS = 64; // shown in the status
 constexpr DWORD CHAN_SEND_MS = 2000;
 
@@ -69,7 +65,7 @@ void Session::init()
 	// a provider's profile, its keys, left by a crash
 	DeleteFileW(managed_conf().c_str());
 	if (!watch_.start())
-		append_locked("uvpn-service: cannot watch the network: " +
+		say("uvpn-service: cannot watch the network: " +
 			      util::win_error(GetLastError()) +
 			      "; uvpn finds a change only when its server times out");
 }
@@ -139,30 +135,14 @@ void Session::peer_extras_locked(const Peer &p, std::string &v, uint64_t now) co
 
 Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)
 {
-	std::unique_lock<std::mutex> l(mu_);
-	uint64_t epoch = epoch_;
-	cv_.wait_for(l, std::chrono::milliseconds(std::min<DWORD>(wait_ms, LOG_WAIT_MAX_MS)), [&] {
-		return epoch_ != epoch || stopping_ || (!log_.empty() && log_.back().seq >= since);
-	});
+	uint64_t next, epoch;
+	char *text = svclog_read(&log_, since, wait_ms, c.sid.c_str(), c.manager, &next, &epoch);
+	if (!text)
+		return proto::error("out of memory");
 	Msg m = proto::ok();
-	uint64_t next = since;
-	bool may = may_locked(c);
-	for (auto &e : log_) {
-		if (e.seq < since)
-			continue;
-		bool seen = e.sid.empty() ? may : c.manager || e.sid == c.sid;
-		if (seen && m.body.size() + e.text.size() > LOG_REPLY)
-			break;
-		if (seen) {
-			m.body += e.text;
-			m.body += '\n';
-		}
-		next = e.seq + 1;
-	}
-	if (next < first_seq())
-		next = first_seq();
-	m.set("next", std::to_string(next)).set("epoch", std::to_string(epoch_));
-	return m;
+	m.body = text;
+	free(text);
+	return m.set("next", std::to_string(next)).set("epoch", std::to_string(epoch));
 }
 
 Msg Session::connect(const std::string &profile, const Caller &c)
@@ -247,15 +227,8 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	last_problem_.clear();
 	last_lines_.clear();
 
-	// the provider's lines since the last tunnel ended lead up to this
-	// one (its sign-in): kept
-	std::deque<Line> lead;
-	for (auto &e : log_)
-		if (!e.sid.empty() && e.seq >= ended_seq_)
-			lead.push_back(std::move(e));
-	log_ = std::move(lead);
 	epoch_++;
-	cv_.notify_all();
+	svclog_begin(&log_, epoch_, sid.c_str(), log_path().c_str());
 	state_ = State::connecting;
 	active_ = profile;
 	owner_ = sid;
@@ -264,18 +237,9 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	uvpn_ = u;
 	peers_.clear();
 	peers_full_ = false;
-	file_.close();
-	file_.open(log_path(), std::ios::out | std::ios::trunc | std::ios::binary);
-	file_bytes_ = 0;
 	refused_ = 0;
-	DeleteFileW((log_path() + L".1").c_str()); // the last session's older half
-	for (auto &e : log_) {
-		file_ << e.text << "\n";
-		file_bytes_ += e.text.size() + 1;
-	}
-	file_.flush();
-	append_locked("uvpn-service: connecting " + profile);
-	append_locked("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
+	say("uvpn-service: connecting " + profile);
+	say("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
 		      " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
 		      " ms, its process in " + std::to_string(u.create_ms) +
 		      " ms, the adapter cleared in " + std::to_string(t_net) + " ms");
@@ -318,11 +282,11 @@ Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopp
 			// may not even be listening yet.  The watcher sees it end
 			// and undoes the network, as for any exit.
 			state_ = State::disconnecting;
-			append_locked("uvpn-service: cancelling");
+			say("uvpn-service: cancelling");
 			TerminateJobObject(uvpn_.job, 1);
 		} else if (state_ != State::disconnecting) {
 			state_ = State::disconnecting;
-			append_locked("uvpn-service: disconnecting");
+			say("uvpn-service: disconnecting");
 			send_locked("ev=shutdown\nreason=user\n");
 			proc = dup(uvpn_.proc);
 		}
@@ -348,7 +312,7 @@ Msg Session::cr_response(const std::string &text, const Caller &c)
 		return proto::error("the answer must be one line of at most 511 bytes");
 	send_locked("ev=cr-response\ntext=" + text + "\n");
 	auth_challenge_.clear();
-	append_locked("uvpn-service: answered the challenge for " + auth_name_);
+	say("uvpn-service: answered the challenge for " + auth_name_);
 	return proto::ok();
 }
 
@@ -362,7 +326,7 @@ void Session::stop_waiting()
 {
 	std::lock_guard<std::mutex> l(mu_);
 	stopping_ = true;
-	cv_.notify_all();
+	svclog_stop_waiting(&log_);
 }
 
 void Session::shutdown()
@@ -386,39 +350,7 @@ bool Session::may_locked(const Caller &c) const
 
 void Session::provider_line(const std::string &line, const std::string &sid)
 {
-	std::lock_guard<std::mutex> l(mu_);
-	append_locked("provider: " + line, sid);
-}
-
-void Session::append_locked(const std::string &line, const std::string &sid)
-{
-	// uvpn stamps its own lines; stamp ours the same way
-	std::string stamped = line;
-	if (line.rfind("uvpn-service:", 0) == 0 || line.rfind("provider:", 0) == 0) {
-		SYSTEMTIME t;
-		GetLocalTime(&t);
-		char ts[32];
-		snprintf(ts, sizeof(ts), "%04u-%02u-%02u %02u:%02u:%02u.%03u ", t.wYear, t.wMonth,
-			 t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
-		stamped = ts + line;
-	}
-	log_.push_back({next_seq_++, stamped, sid});
-	while (log_.size() > LOG_LINES)
-		log_.pop_front();
-	if (file_.is_open()) {
-		// at most two files of LOG_FILE_MAX: uvpn.log and, before it, uvpn.log.1
-		if (file_bytes_ > LOG_FILE_MAX) {
-			file_.close();
-			MoveFileExW(log_path().c_str(), (log_path() + L".1").c_str(),
-				    MOVEFILE_REPLACE_EXISTING);
-			file_.open(log_path(), std::ios::out | std::ios::trunc | std::ios::binary);
-			file_bytes_ = 0;
-		}
-		file_ << stamped << "\n";
-		file_.flush();
-		file_bytes_ += stamped.size() + 1;
-	}
-	cv_.notify_all();
+	svclog_add(&log_, sid.c_str(), ("provider: " + line).c_str());
 }
 
 // Is a sign-in uvpn passed on still waiting (not answered, not timed out,
@@ -474,7 +406,7 @@ void Session::notice_locked(const struct msg &m)
 		unsigned long secs = strtoul(field(m, "timeout").c_str(), nullptr, 10);
 		auth_until_ = GetTickCount64() + (secs ? secs : 300) * 1000ULL;
 		auth_seq_++;
-		append_locked("uvpn-service: " + name + " needs authentication" +
+		say("uvpn-service: " + name + " needs authentication" +
 			      (auth_url_.empty() ? std::string(": a challenge") : ": " + auth_url_));
 	}
 }
@@ -494,7 +426,7 @@ void Session::peer_locked(const struct msg &m)
 	if (state == "removed") {
 		if (p) {
 			peers_.erase(peers_.begin() + (p - peers_.data()));
-			append_locked("uvpn-service: peer " + name + " removed");
+			say("uvpn-service: peer " + name + " removed");
 		}
 		update_state_locked();
 		return;
@@ -504,7 +436,7 @@ void Session::peer_locked(const struct msg &m)
 		// status without bound
 		if (peers_.size() >= MAX_PEERS) {
 			if (!peers_full_)
-				append_locked("uvpn-service: more than " + std::to_string(MAX_PEERS) +
+				say("uvpn-service: more than " + std::to_string(MAX_PEERS) +
 					      " peers, not showing the rest");
 			peers_full_ = true;
 			return;
@@ -545,7 +477,7 @@ void Session::peer_locked(const struct msg &m)
 		if (has_retry)
 			line += retry ? ", retrying in " + std::to_string(retry) + " s"
 				      : std::string(", retrying now");
-		append_locked(line);
+		say(line);
 	}
 	update_state_locked();
 }
@@ -580,7 +512,7 @@ void Session::send_locked(const std::string &msg)
 				   CHAN_SEND_MS)) {
 		DWORD e = GetLastError();
 		if (e != ERROR_NO_DATA && e != ERROR_BROKEN_PIPE) {
-			append_locked("uvpn-service: uvpn does not read its channel (" +
+			say("uvpn-service: uvpn does not read its channel (" +
 				      util::win_error(e) + "): stopping it");
 			TerminateJobObject(uvpn_.job, 1);
 		}
@@ -617,7 +549,7 @@ void Session::end_locked()
 	if (managed_)
 		DeleteFileW(managed_conf().c_str());
 	managed_ = false;
-	ended_seq_ = next_seq_;
+	svclog_end(&log_);
 }
 
 // netcfg logs each change; a slow net-set is worth a line of its own:
@@ -625,7 +557,7 @@ void Session::end_locked()
 void Session::log_slow_locked(uint64_t ms)
 {
 	if (ms >= 1000)
-		append_locked("uvpn-service: network settings took " + std::to_string(ms) + " ms");
+		say("uvpn-service: network settings took " + std::to_string(ms) + " ms");
 }
 
 // Serve uvpn's requests until the channel closes
@@ -643,7 +575,7 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 			DWORD e = GetLastError();
 			std::lock_guard<std::mutex> l(mu_);
 			if (epoch_ == epoch && e == ERROR_MORE_DATA)
-				append_locked("uvpn-service: message from uvpn too large");
+				say("uvpn-service: message from uvpn too large");
 			break;
 		}
 		std::lock_guard<std::mutex> l(mu_);
@@ -654,7 +586,7 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 		if (!strcmp(h->op, "net-set"))
 			log_slow_locked(GetTickCount64() - t0);
 		if (refused && ++refused_ <= MAX_REFUSALS_LOGGED)
-			append_locked(std::string("uvpn-service: refused ") + h->op + ": " +
+			say(std::string("uvpn-service: refused ") + h->op + ": " +
 				      std::string(refused).substr(0, 200) +
 				      (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)"
 								       : ""));
@@ -717,14 +649,12 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 				continue;
 			if (!first_line_) {
 				first_line_ = true;
-				append_locked("uvpn-service: uvpn's first line came " +
+				say("uvpn-service: uvpn's first line came " +
 					      std::to_string(GetTickCount64() - started_) +
 					      " ms after it was let run");
 			}
+			// for people only: no events in it
 			std::replace(line.begin(), line.end(), '\0', '?');
-			// for people only: no events in it.  Not to pass for ours either.
-			if (line.rfind("uvpn-service:", 0) == 0)
-				line = "uvpn: " + line;
 			if (line.find("could not") != std::string::npos ||
 			    line.find(" failed") != std::string::npos) {
 				// without uvpn's time stamp ("2026-12-17 13:03:47.794 ")
@@ -735,7 +665,7 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 			last_lines_ += line.substr(0, 512) + "\n";
 			if (std::count(last_lines_.begin(), last_lines_.end(), '\n') > 2)
 				last_lines_.erase(0, last_lines_.find('\n') + 1);
-			append_locked(line);
+			svclog_add_uvpn(&log_, line.c_str());
 		}
 	}
 	CloseHandle(rd);
@@ -745,7 +675,7 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 		return;
 	std::replace(pending.begin(), pending.end(), '\0', '?');
 	if (!pending.empty() && !cutting)
-		append_locked(pending);
+		svclog_add_uvpn(&log_, pending.c_str());
 	out_done_ = epoch;
 	cv_.notify_all();
 }
@@ -783,7 +713,7 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 		return;
 	DWORD code = 0;
 	GetExitCodeProcess(uvpn_.proc, &code);
-	append_locked("uvpn-service: uvpn exited with code " + std::to_string(code));
+	say("uvpn-service: uvpn exited with code " + std::to_string(code));
 	// not asked to stop: it ended by itself
 	if (state_ != State::disconnecting) {
 		died_ = epoch;
