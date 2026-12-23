@@ -63,9 +63,9 @@ void Session::init()
 	netcfg_wipe_stale(&net_, setup::adapter_guid().c_str());
 	// a provider's profile, its keys, left by a crash
 	DeleteFileW(managed_conf().c_str());
-	if (!watch_.start())
-		say("uvpn-service: cannot watch the network: " +
-			      util::win_error(GetLastError()) +
+	DWORD e = netwatch_start(&watch_, true);
+	if (e != NO_ERROR)
+		say("uvpn-service: cannot watch the network: " + util::win_error(e) +
 			      "; uvpn finds a change only when its server times out");
 }
 
@@ -186,7 +186,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	// used it) before uvpn configures it
 	t0 = GetTickCount64();
 	netcfg_begin(&net_, guid.c_str());
-	watch_.ignore(net_.luid);
+	netwatch_ignore(&watch_, net_.luid);
 	ULONGLONG t_net = GetTickCount64() - t0;
 	u.resume();
 	started_ = GetTickCount64();
@@ -298,7 +298,7 @@ void Session::stop_waiting()
 
 void Session::shutdown()
 {
-	watch_.stop();
+	netwatch_stop(&watch_);
 	disconnect(Caller::service());
 	for (int i = 0; i < (int)(STOP_WAIT_MS / 100) + 20; i++) {
 		{

@@ -42,6 +42,9 @@ public:
 			static_cast<Session *>(self)->say(line);
 		}, this);
 		svclog_init(&log_, epoch_);
+		netwatch_init(&watch_, [](void *self) {
+			static_cast<Session *>(self)->network_changed();
+		}, this, NETWATCH_SETTLE_MS, NETWATCH_SETTLE_MAX_MS);
 	}
 
 	// Service start: undo what a crashed run left
@@ -107,7 +110,7 @@ private:
 	void update_state_locked();
 	void send_locked(const std::string &msg);
 	void end_locked();
-	// NetWatch: the servers' host routes follow the network
+	// netwatch: the servers' host routes follow the network
 	void network_changed();
 
 	void channel(HANDLE chan, uint64_t epoch);
@@ -147,5 +150,5 @@ private:
 	unsigned refused_ = 0;    // uvpn's requests refused this session
 	// used with mu_ held, as is all of netcfg
 	netcfg net_;
-	NetWatch watch_{[this] { network_changed(); }};
+	netwatch watch_;
 };
