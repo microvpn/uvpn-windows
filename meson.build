@@ -147,6 +147,12 @@ foreach t : ['disconnect', 'cancel', 'ignores-stop', 'closes-channel', 'never-re
   test('session ' + t, session_test, args : [t], timeout : 60)
 endforeach
 
+# The log "Show log" reads
+test('svclog', executable('uvpn-svclog-test',
+  'test/svclog_test.c', 'service/svclog.c',
+  include_directories : include_directories('service'),
+  c_args              : win_args))
+
 # What a net-set puts in force: its routes, the addresses kept outside
 test('plan', executable('uvpn-plan-test',
   'test/plan_test.c', 'service/plan.c', 'service/wayout.c',
