@@ -4,9 +4,9 @@
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 //
-// connect() starts uvpn (launch.cpp) and three threads that last as long
+// connect() starts uvpn (launch.c) and three threads that last as long
 // as it: the reader takes its output into the log, the channel thread
-// serves its requests (helper.cpp), and the watcher waits for it to exit
+// serves its requests (helper.c), and the watcher waits for it to exit
 // and then ends the session: that is the only place one ends.  Each
 // session has an epoch; a thread of an older one finds it changed and does
 // nothing.  Everything is done under mu_.
@@ -126,7 +126,7 @@ private:
 	bool managed_ = false; // a provider's tunnel
 	// uvpn, while a session lasts.  uvpn_.chan is the channel thread's to
 	// close: it is cleared here when that thread is done with it.
-	Uvpn uvpn_;
+	uvpn_proc uvpn_ = {};
 	uint64_t out_done_ = 0; // the epoch whose output the reader has taken in full
 	ULONGLONG started_ = 0;           // when uvpn was let run
 	bool first_line_ = false;         // and it has said something since
