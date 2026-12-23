@@ -10,6 +10,7 @@
 #include <shlobj.h>
 
 #include <algorithm>
+#include <cstring>
 #include <sstream>
 
 #include "profiles.h"
@@ -253,4 +254,55 @@ std::string check_profile(const std::string &text)
 	if (in_block)
 		return "<" + inline_tag + "> is not closed";
 	return {};
+}
+
+std::string uvpn_refusal(const std::string &out)
+{
+	// its lines, without their time ("YYYY-MM-DD HH:MM:SS.mmm ")
+	std::vector<std::string> lines;
+	std::istringstream in(out);
+	std::string l;
+	while (std::getline(in, l)) {
+		if (!l.empty() && l.back() == '\r')
+			l.pop_back();
+		if (l.size() > 24 && l[4] == '-' && l[10] == ' ' && l[19] == '.' && l[23] == ' ')
+			l.erase(0, 24);
+		if (!l.empty())
+			lines.push_back(l);
+	}
+	if (lines.empty())
+		return "uvpn refused the profile";
+
+	// "config-handle:N: ..." is line N of the profile
+	auto at_line = [](std::string *x, std::string *n) {
+		static const std::string h = "config-handle:";
+		if (x->rfind(h, 0) != 0)
+			return false;
+		size_t c = x->find(": ", h.size());
+		if (c == std::string::npos || c == h.size())
+			return false;
+		std::string d = x->substr(h.size(), c - h.size());
+		if (d.find_first_not_of("0123456789") != std::string::npos)
+			return false;
+		*n = d;
+		x->erase(0, c + 2);
+		return true;
+	};
+	std::string why = lines.back(), n;
+	if (at_line(&why, &n) && why.rfind("in option ", 0) == 0 && lines.size() >= 2)
+		why = lines[lines.size() - 2]; // what was wrong with that option
+	for (const char *p : {"config: ", "uvpn: "})
+		if (why.rfind(p, 0) == 0)
+			why.erase(0, strlen(p));
+	if (!n.empty())
+		why = "line " + n + ": " + why;
+
+	// it quotes the profile, and comes from a process that may be
+	// compromised: printable ASCII, and short
+	for (char &c : why)
+		if ((unsigned char)c < 0x20 || (unsigned char)c >= 0x7f)
+			c = '?';
+	if (why.size() > 300)
+		why = why.substr(0, 297) + "...";
+	return why;
 }

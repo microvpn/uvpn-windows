@@ -171,6 +171,7 @@ private:
 	std::string died_why_;
 	// uvpn's last line that says something failed, for why it ended
 	std::string last_problem_;
+	std::string last_lines_; // uvpn's last two lines: why it ended by itself
 	uint64_t next_seq_ = 1, epoch_ = first_epoch();
 	std::ofstream file_;
 	uint64_t file_bytes_ = 0; // written to file_ since it was last started
