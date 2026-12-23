@@ -22,6 +22,7 @@
 #include "plan.h"
 #include "wayout.h"
 #include "wfp.h"
+#include "winerr.h"
 
 /* The adapter's MTU for a session, as Linux's ovpn module sets it: 1500
  * less the worst-case overhead (IPv6 40 + TCP 20 + OpenVPN 4 + packet id
@@ -147,18 +148,6 @@ static void say(struct netcfg *n, const char *fmt, ...)
 	vsnprintf(line + used, sizeof(line) - used, fmt, ap);
 	va_end(ap);
 	n->log(n->log_ctx, line);
-}
-
-static const char *win_error(DWORD e, char *buf, size_t len)
-{
-	char msg[256] = "";
-	DWORD k = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
-				 e, 0, msg, sizeof(msg), NULL);
-
-	while (k && strchr("\r\n .", msg[k - 1]))
-		msg[--k] = '\0';
-	snprintf(buf, len, "%s (%lu)", msg, (unsigned long)e);
-	return buf;
 }
 
 /* A change: logged, and counted for netcfg_apply().  The host routes
