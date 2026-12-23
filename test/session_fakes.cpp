@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service tests: what the session uses, linked in place of the real
-// launch.cpp, netcfg.c, profiles.cpp, setup.cpp and rdp.cpp.  Nothing here
+// launch.c, netcfg.c, profiles.cpp, setup.cpp and rdp.c.  Nothing here
 // touches the network, the adapter or %ProgramData%.
 //
 // Copyright (C) 2026 OpenVPN Inc.
@@ -111,8 +111,9 @@ bool rdp_same(const struct plan_rdp_peer *, int na, const struct plan_rdp_peer *
 // ---------------------------------------------------------------------
 // launch.h: this program again, as the profile's scenario
 
-std::string launch(const std::wstring &path, Uvpn *u)
+bool launch(const wchar_t *path, struct uvpn_proc *u, char *err, size_t errlen)
 {
+	*u = {};
 	std::string scenario;
 	std::ifstream(path) >> scenario;
 
@@ -145,7 +146,7 @@ std::string launch(const std::wstring &path, Uvpn *u)
 	CloseHandle(client);
 	CloseHandle(out);
 	if (!ok)
-		return "the test cannot start itself";
+		return snprintf(err, errlen, "the test cannot start itself"), false;
 	u->proc = pi.hProcess;
 	u->thread = pi.hThread;
 	u->job = CreateJobObjectW(nullptr, nullptr);
@@ -153,12 +154,12 @@ std::string launch(const std::wstring &path, Uvpn *u)
 	li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
 	SetInformationJobObject(u->job, JobObjectExtendedLimitInformation, &li, sizeof(li));
 	AssignProcessToJobObject(u->job, u->proc);
-	return {};
+	return true;
 }
 
-void Uvpn::resume()
+void launch_resume(struct uvpn_proc *u)
 {
-	ResumeThread(thread);
-	CloseHandle(thread);
-	thread = nullptr;
+	ResumeThread(u->thread);
+	CloseHandle(u->thread);
+	u->thread = nullptr;
 }

@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "channel.h"
-#include "launch.h"
 #include "profiles.h"
 #include "seat.h"
 #include "util.h"
@@ -255,7 +254,7 @@ void Providers::launch_locked(const P &p)
 	wchar_t desktop[] = L"winsta0\\default";
 	si.StartupInfo.lpDesktop = desktop;
 	si.lpAttributeList = list;
-	std::wstring cmd = L"\"" + program_ + L"\" --helper " + handle_arg(client);
+	std::wstring cmd = L"\"" + program_ + L"\" --helper " + std::to_wstring((uintptr_t)client);
 	PROCESS_INFORMATION pi = {};
 	BOOL ok = CreateProcessAsUserW(tok, program_.c_str(), cmd.data(), nullptr, nullptr, TRUE,
 				       CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |

@@ -1,43 +1,51 @@
-// SPDX-License-Identifier: MPL-2.0
-// uvpn-service: starting uvpn without privileges.
-//
-// Copyright (C) 2026 OpenVPN Inc.
-// Author: Lev Stipakov <lev@lestisoftware.fi>
-//
-// uvpn runs with a restricted token (no privileges, SYSTEM and
-// Administrators for deny only, low integrity) on a desktop of its own, in
-// a job of its own.  It inherits only its channel to the service, the
-// profile and the adapter's device, open; it asks the service, over the
-// channel, for what needs privileges (helper.cpp, and docs/PRIVSEP.md in
-// uvpn).  For testing the service alone, HKLM\SOFTWARE\uvpn HelperTest=1
-// starts "uvpn-service --fake-uvpn" in uvpn's place.
-
-#pragma once
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * uvpn-service: starting uvpn without privileges
+ *
+ * uvpn runs with a restricted token (no privileges, SYSTEM and
+ * Administrators for deny only, low integrity) on a desktop of its own, in
+ * a job of its own.  It inherits only its channel to the service, the
+ * profile and the adapter's device, open, and its standard handles; it asks
+ * the service, over the channel, for what needs privileges (helper.c, and
+ * docs/PRIVSEP.md in uvpn).
+ *
+ * For testing the service alone, HKLM\SOFTWARE\uvpn HelperTest=1 starts
+ * "uvpn-service --fake-uvpn" in uvpn's place.
+ *
+ * Copyright (C) 2026 OpenVPN Inc.
+ * Author: Lev Stipakov <lev@lestisoftware.fi>
+ */
+#ifndef UVPN_LAUNCH_H
+#define UVPN_LAUNCH_H
 
 #include <windows.h>
 
-#include <string>
+#include <stdbool.h>
 
-// A uvpn, started for one session
-struct Uvpn {
-	HANDLE proc = nullptr;   // the process
-	HANDLE thread = nullptr; // its first thread, until resume()
-	HANDLE job = nullptr;    // its job: it alone, killed when the job is
-	HANDLE chan = nullptr;   // our end of its channel
-	HANDLE out = nullptr;    // its stdout and stderr, to read
-	// how long its start took, ms: its token, desktop and channel; the
-	// process made (suspended)
-	ULONGLONG prepare_ms = 0, create_ms = 0;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-	// Let it run
-	void resume();
-	// Kill it, close everything
-	void close();
+/* A uvpn, started for one session */
+struct uvpn_proc {
+	HANDLE proc;   /* the process */
+	HANDLE thread; /* its first thread, until launch_resume() */
+	HANDLE job;    /* its job: it alone, killed when the job is */
+	HANDLE chan;   /* our end of its channel */
+	HANDLE out;    /* its stdout and stderr, to read */
+	/* how long its start took: what it is given; the process itself */
+	ULONGLONG prepare_ms, create_ms;
 };
 
-// Start uvpn on the profile at @path, suspended.  An error, or "": the
-// adapter is then ours (uvpn has its device open).
-std::string launch(const std::wstring &path, Uvpn *u);
+/* Start uvpn on the profile at @path, suspended.  The adapter is then ours
+ * (uvpn has its device open).  False with the reason in @err. */
+bool launch(const wchar_t *path, struct uvpn_proc *u, char *err, size_t errlen);
 
-// A handle as a command line takes it
-std::wstring handle_arg(HANDLE h);
+/* Let it run */
+void launch_resume(struct uvpn_proc *u);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* UVPN_LAUNCH_H */

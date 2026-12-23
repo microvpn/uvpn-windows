@@ -179,9 +179,9 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 		return proto::error("the uvpn adapter is missing: reinstall uvpn");
 	ULONGLONG t_adapter = GetTickCount64() - t0;
 
-	Uvpn u;
-	std::string err = launch(path, &u);
-	if (!err.empty())
+	uvpn_proc u;
+	char err[400];
+	if (!launch(path.c_str(), &u, err, sizeof(err)))
 		return proto::error(err);
 	// The adapter is ours now: clear it (another VPN client may have
 	// used it) before uvpn configures it
@@ -189,7 +189,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	netcfg_begin(&net_, guid.c_str());
 	netwatch_ignore(&watch_, net_.luid);
 	ULONGLONG t_net = GetTickCount64() - t0;
-	u.resume();
+	launch_resume(&u);
 	started_ = GetTickCount64();
 	first_line_ = false;
 	last_problem_.clear();
@@ -378,7 +378,7 @@ void Session::end_locked()
 	CloseHandle(uvpn_.proc);
 	if (uvpn_.chan)
 		CancelIoEx(uvpn_.chan, nullptr); // the channel thread closes it
-	uvpn_ = Uvpn{};
+	uvpn_ = {};
 	netcfg_end(&net_);
 	peers_clear(&peers_);
 	state_ = State::disconnected;
