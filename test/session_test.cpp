@@ -152,6 +152,9 @@ void test_slow_net_set()
 	connect("net-set");
 	CHECK(wait_for(5000, [] { return fake_applying.load(); }) >= 0);
 	ULONGLONG t0 = GetTickCount64();
+	CHECK(logged("connecting net-set")); // the log does not wait for it
+	CHECK(GetTickCount64() - t0 < 1000 && fake_applying);
+	t0 = GetTickCount64();
 	session.status(USER);
 	printf("status during a slow net-set took %llu ms\n", GetTickCount64() - t0);
 	CHECK(wait_state("connected", 5000) >= 0);
