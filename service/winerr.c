@@ -12,12 +12,15 @@
 
 const char *win_error(DWORD e, char *buf, size_t len)
 {
-	char msg[256] = "";
-	DWORD k = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
-				 e, 0, msg, sizeof(msg), NULL);
+	wchar_t w[256] = L"";
+	char msg[3 * 256] = "";
+	DWORD k = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL,
+				 e, 0, w, 256, NULL);
 
-	while (k && strchr("\r\n .", msg[k - 1]))
-		msg[--k] = '\0';
+	w[k] = 0; /* k is 0 if it failed, whatever it left */
+	while (k && wcschr(L"\r\n .", w[k - 1]))
+		w[--k] = L'\0';
+	WideCharToMultiByte(CP_UTF8, 0, w, -1, msg, sizeof(msg), NULL, NULL);
 	snprintf(buf, len, "%s (%lu)", msg, (unsigned long)e);
 	return buf;
 }
