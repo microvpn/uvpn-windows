@@ -105,6 +105,7 @@ private:
 	bool may_locked(const Caller &c) const;
 	// A line of the service's, "uvpn-service: ...", in the tunnel's log
 	void say(const std::string &line) { svclog_add(&log_, nullptr, line.c_str()); }
+	void uvpn_line_locked(std::string line);
 	void log_slow_locked(uint64_t ms);
 	void notice_locked(const struct msg &m);
 	void update_state_locked();

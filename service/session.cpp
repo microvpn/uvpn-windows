@@ -454,6 +454,30 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 	}
 }
 
+// A line of uvpn's output, without its end
+void Session::uvpn_line_locked(std::string line)
+{
+	if (!first_line_) {
+		first_line_ = true;
+		say("uvpn-service: uvpn's first line came " +
+			      std::to_string(GetTickCount64() - started_) +
+			      " ms after it was let run");
+	}
+	// for people only: no events in it
+	std::replace(line.begin(), line.end(), '\0', '?');
+	if (line.find("could not") != std::string::npos ||
+	    line.find(" failed") != std::string::npos) {
+		// without uvpn's time stamp ("2026-12-17 13:03:47.794 ")
+		bool stamped = line.size() > 24 && line[4] == '-' && line[23] == ' ';
+		last_problem_ = stamped ? line.substr(24) : line;
+	}
+	// the last two, short: what it said as it ended (uvpn_refusal())
+	last_lines_ += line.substr(0, 512) + "\n";
+	if (std::count(last_lines_.begin(), last_lines_.end(), '\n') > 2)
+		last_lines_.erase(0, last_lines_.find('\n') + 1);
+	svclog_add_uvpn(&log_, line.c_str());
+}
+
 // Take uvpn's output into the log until it closes
 void Session::reader(HANDLE rd, uint64_t epoch)
 {
@@ -485,25 +509,7 @@ void Session::reader(HANDLE rd, uint64_t epoch)
 				line.pop_back();
 			if (epoch_ != epoch)
 				continue;
-			if (!first_line_) {
-				first_line_ = true;
-				say("uvpn-service: uvpn's first line came " +
-					      std::to_string(GetTickCount64() - started_) +
-					      " ms after it was let run");
-			}
-			// for people only: no events in it
-			std::replace(line.begin(), line.end(), '\0', '?');
-			if (line.find("could not") != std::string::npos ||
-			    line.find(" failed") != std::string::npos) {
-				// without uvpn's time stamp ("2026-12-17 13:03:47.794 ")
-				bool stamped = line.size() > 24 && line[4] == '-' && line[23] == ' ';
-				last_problem_ = stamped ? line.substr(24) : line;
-			}
-			// the last two, short: what it said as it ended (uvpn_refusal())
-			last_lines_ += line.substr(0, 512) + "\n";
-			if (std::count(last_lines_.begin(), last_lines_.end(), '\n') > 2)
-				last_lines_.erase(0, last_lines_.find('\n') + 1);
-			svclog_add_uvpn(&log_, line.c_str());
+			uvpn_line_locked(line);
 		}
 	}
 	CloseHandle(rd);
