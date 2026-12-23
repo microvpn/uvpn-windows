@@ -27,6 +27,7 @@
 #include "msg.h"
 #include "netcfg.h"
 #include "netwatch.h"
+#include "peers.h"
 #include "proto.h"
 #include "svclog.h"
 
@@ -92,17 +93,6 @@ private:
 	enum class State { disconnected, connecting, connected, disconnecting };
 	static const char *name(State s);
 
-	// The state of one peer of the profile, in the profile's order
-	struct Peer {
-		std::string name, kind, state, remote, proto, addr, vpn4, vpn6;
-		// what uvpn applies for it (notice-peer): for the status
-		std::string redirect, dns, domains, routes;
-		std::string rx = "0", tx = "0";
-		uint64_t retry_at = 0;
-		uint64_t up_at = 0; // GetTickCount64() when it came up
-		uint64_t stats_at = 0; // GetTickCount64() when rx and tx came, 0: never
-	};
-
 	// disconnect(), and disconnect_managed() with @managed_sid
 	proto::Msg stop(const Caller &c, const std::string *managed_sid, Tunnel *stopped);
 	// Start uvpn on the profile at @path, named @label, for @sid
@@ -113,14 +103,8 @@ private:
 	// A line of the service's, "uvpn-service: ...", in the tunnel's log
 	void say(const std::string &line) { svclog_add(&log_, nullptr, line.c_str()); }
 	void log_slow_locked(uint64_t ms);
-	bool auth_pending_locked();
-	void auth_clear_locked();
 	void notice_locked(const struct msg &m);
-	Peer *find_peer_locked(const std::string &name);
-	void peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const;
-	void peer_locked(const struct msg &m);
 	void update_state_locked();
-	bool any_up_locked() const;
 	void send_locked(const std::string &msg);
 	void end_locked();
 	// NetWatch: the servers' host routes follow the network
@@ -143,13 +127,8 @@ private:
 	uint64_t out_done_ = 0; // the epoch whose output the reader has taken in full
 	ULONGLONG started_ = 0;           // when uvpn was let run
 	bool first_line_ = false;         // and it has said something since
-	std::vector<Peer> peers_;         // every peer of the profile
-	bool peers_full_ = false;
+	peers peers_ = {};                // and the sign-in one waits for
 	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
-	// the last authentication uvpn asked for: a URL to open or a challenge
-	std::string auth_name_, auth_peer_, auth_url_, auth_challenge_;
-	bool auth_echo_ = false;
-	uint64_t auth_seq_ = 0, auth_until_ = 0;
 	svclog log_; // has a lock of its own
 	// starts from the clock, so a restarted service never repeats an
 	// epoch a client saw: the log view starts over on a new one
