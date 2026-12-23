@@ -154,6 +154,13 @@ test('svclog', executable('uvpn-svclog-test',
   include_directories : include_directories('service'),
   c_args              : win_args))
 
+# What uvpn reports of its peers, as the status has it
+test('peers', executable('uvpn-peers-test',
+  'test/peers_test.c', 'service/peers.c', 'service/msg.c',
+  include_directories : include_directories('service'),
+  c_args              : win_args,
+  dependencies        : [cc.find_library('ws2_32')]))
+
 # What a net-set puts in force: its routes, the addresses kept outside
 test('plan', executable('uvpn-plan-test',
   'test/plan_test.c', 'service/plan.c', 'service/wayout.c',
