@@ -170,6 +170,8 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	if (c.sid.empty())
 		return proto::error("cannot tell who is asking");
 	std::lock_guard<std::mutex> l(mu_);
+	if (stopping_)
+		return proto::error("the service is stopping");
 	if (state_ != State::disconnected)
 		return proto::error("already connected to '" + active_ + "': disconnect first");
 	if (!valid_name(profile) ||
