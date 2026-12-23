@@ -417,3 +417,12 @@ int uninstall()
 }
 
 } // namespace setup
+
+bool setup_adapter_device_path(wchar_t *path, size_t len)
+{
+	std::wstring p = setup::adapter_device_path();
+	if (p.empty() || p.size() >= len)
+		return false;
+	wcscpy_s(path, len, p.c_str());
+	return true;
+}
