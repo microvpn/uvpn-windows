@@ -30,7 +30,6 @@ std::wstring managed_conf()
 
 constexpr size_t MAX_LINE = 4096;            // of uvpn's output; the rest is cut
 constexpr unsigned MAX_REFUSALS_LOGGED = 100; // a session's refused requests
-constexpr size_t MAX_PEERS = 64; // shown in the status
 constexpr DWORD CHAN_SEND_MS = 2000;
 
 HANDLE dup(HANDLE h)
@@ -80,57 +79,25 @@ Msg Session::status(const Caller &c)
 		m.set("uptime", std::to_string((now - connected_at_) / 1000));
 	if (net_.dns_block)
 		m.set("dns-block", "1");
-	if (may_locked(c) && auth_pending_locked()) {
-		m.set("auth", std::to_string(auth_seq_)).set("auth-name", auth_name_);
-		if (!auth_peer_.empty())
-			m.set("auth-peer", auth_peer_);
-		if (!auth_url_.empty())
-			m.set("auth-url", auth_url_);
+	const signin &a = peers_.signin;
+	if (may_locked(c) && peers_signin_pending(&peers_, now)) {
+		m.set("auth", std::to_string(a.seq)).set("auth-name", a.name);
+		if (a.peer[0])
+			m.set("auth-peer", a.peer);
+		if (a.url[0])
+			m.set("auth-url", a.url);
 		else
-			m.set("auth-challenge", auth_challenge_)
-				.set("auth-echo", auth_echo_ ? "1" : "0");
+			m.set("auth-challenge", a.challenge).set("auth-echo", a.echo ? "1" : "0");
 	}
 	for (auto &p : list_profiles())
 		m.set("profile", p);
-	for (auto &p : peers_) {
-		std::string v = p.name + " kind=" + p.kind + " state=" + p.state;
-		for (auto &kv : {std::make_pair("remote", &p.remote), std::make_pair("proto", &p.proto),
-				 std::make_pair("addr", &p.addr), std::make_pair("vpn4", &p.vpn4),
-				 std::make_pair("vpn6", &p.vpn6)})
-			if (!kv.second->empty())
-				v += std::string(" ") + kv.first + "=" + *kv.second;
-		if (p.state == "down" && p.retry_at)
-			v += " retry=" +
-			     std::to_string(p.retry_at > now ? (p.retry_at - now + 999) / 1000 : 0);
-		if (p.state == "up") {
-			v += " rx=" + p.rx + " tx=" + p.tx;
-			if (p.stats_at)
-				v += " stats-age=" + std::to_string(now > p.stats_at ? now - p.stats_at : 0);
-		}
-		peer_extras_locked(p, v, now);
-		m.set("peer", v);
+	for (int i = 0; i < peers_.n; i++) {
+		char *v = peers_status(&peers_, i, now);
+		if (v)
+			m.set("peer", v);
+		free(v);
 	}
 	return m;
-}
-
-// An up peer's uptime, and what uvpn applies for it: the redirect, its
-// DNS (no domains: for all names) and its routes
-void Session::peer_extras_locked(const Peer &p, std::string &v, uint64_t now) const
-{
-	if (p.state != "up")
-		return;
-	if (p.up_at)
-		v += " uptime=" + std::to_string((now - p.up_at) / 1000);
-	// as uvpn reported them: the helper's records are not per peer
-	if (p.redirect == "1")
-		v += " redirect=1";
-	if (!p.dns.empty()) {
-		v += " dns=" + p.dns;
-		if (!p.domains.empty())
-			v += " domains=" + p.domains;
-	}
-	if (!p.routes.empty())
-		v += " routes=" + p.routes;
 }
 
 Msg Session::log(uint64_t since, DWORD wait_ms, const Caller &c)
@@ -235,8 +202,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	HANDLE out = u.out; // the reader's to close
 	u.out = nullptr;
 	uvpn_ = u;
-	peers_.clear();
-	peers_full_ = false;
+	peers_clear(&peers_);
 	refused_ = 0;
 	say("uvpn-service: connecting " + profile);
 	say("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
@@ -277,7 +243,7 @@ Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopp
 			return proto::error(NOT_OWNER);
 		if (stopped)
 			*stopped = {name(state_), managed_, owner_, epoch_};
-		if (state_ == State::connecting && !any_up_locked()) {
+		if (state_ == State::connecting && !peers_any_up(&peers_)) {
 			// a cancel: no server is up to say goodbye to, and uvpn
 			// may not even be listening yet.  The watcher sees it end
 			// and undoes the network, as for any exit.
@@ -305,14 +271,15 @@ Msg Session::cr_response(const std::string &text, const Caller &c)
 	std::lock_guard<std::mutex> l(mu_);
 	if (!may_locked(c))
 		return proto::error(NOT_OWNER);
-	if (!uvpn_.chan || auth_challenge_.empty() || !auth_pending_locked())
+	if (!uvpn_.chan || !peers_.signin.challenge[0] ||
+	    !peers_signin_pending(&peers_, GetTickCount64()))
 		return proto::error("no challenge to answer");
 	if (text.size() > 511 || text.find_first_of("\r\n", 0) != std::string::npos ||
 	    text.find('\0') != std::string::npos)
 		return proto::error("the answer must be one line of at most 511 bytes");
 	send_locked("ev=cr-response\ntext=" + text + "\n");
-	auth_challenge_.clear();
-	say("uvpn-service: answered the challenge for " + auth_name_);
+	peers_signin_done(&peers_);
+	say(std::string("uvpn-service: answered the challenge for ") + peers_.signin.name);
 	return proto::ok();
 }
 
@@ -353,142 +320,14 @@ void Session::provider_line(const std::string &line, const std::string &sid)
 	svclog_add(&log_, sid.c_str(), ("provider: " + line).c_str());
 }
 
-// Is a sign-in uvpn passed on still waiting (not answered, not timed out,
-// its server neither up nor gone)?
-bool Session::auth_pending_locked()
-{
-	if (auth_url_.empty() && auth_challenge_.empty())
-		return false;
-	if (GetTickCount64() < auth_until_)
-		return true;
-	auth_clear_locked();
-	return false;
-}
-
-void Session::auth_clear_locked()
-{
-	auth_url_.clear();
-	auth_challenge_.clear();
-}
-
-// @key's value in a notice helper.c checked; "" if it is missing
-static std::string field(const struct msg &m, const char *key)
-{
-	const char *v = msg_get(&m, key);
-	return v ? v : "";
-}
-
 // uvpn's notices
 void Session::notice_locked(const struct msg &m)
 {
-	std::string op = field(m, "op"), name = field(m, "name");
-	if (op == "notice-peer") {
-		// the peer that waits for the user got through, or gave up
-		std::string peer = field(m, "peer"), state = field(m, "state");
-		if (state != "connecting" && state != "waiting" &&
-		    peer == (auth_peer_.empty() ? auth_name_ : auth_peer_))
-			auth_clear_locked();
-		peer_locked(m);
-	} else if (op == "notice-stats") {
-		Peer *p = find_peer_locked(field(m, "peer"));
-		if (p && !field(m, "peer").empty()) {
-			p->rx = field(m, "rx-bytes").empty() ? "0" : field(m, "rx-bytes");
-			p->tx = field(m, "tx-bytes").empty() ? "0" : field(m, "tx-bytes");
-			p->stats_at = GetTickCount64();
-		}
-	} else if (op == "notice-auth-pending") {
-		// for the GUI, which shows each new one (auth_seq_) once
-		auth_name_ = name;
-		auth_peer_ = field(m, "peer");
-		auth_url_ = field(m, "url");
-		auth_challenge_ = auth_url_.empty() ? field(m, "challenge") : "";
-		auth_echo_ = field(m, "echo") == "1";
-		unsigned long secs = strtoul(field(m, "timeout").c_str(), nullptr, 10);
-		auth_until_ = GetTickCount64() + (secs ? secs : 300) * 1000ULL;
-		auth_seq_++;
-		say("uvpn-service: " + name + " needs authentication" +
-			      (auth_url_.empty() ? std::string(": a challenge") : ": " + auth_url_));
-	}
-}
-
-Session::Peer *Session::find_peer_locked(const std::string &name)
-{
-	for (auto &p : peers_)
-		if (p.name == name)
-			return &p;
-	return nullptr;
-}
-
-void Session::peer_locked(const struct msg &m)
-{
-	std::string name = field(m, "peer"), state = field(m, "state");
-	Peer *p = find_peer_locked(name);
-	if (state == "removed") {
-		if (p) {
-			peers_.erase(peers_.begin() + (p - peers_.data()));
-			say("uvpn-service: peer " + name + " removed");
-		}
-		update_state_locked();
-		return;
-	}
-	if (!p) {
-		// uvpn says how many there are; it does not get to grow the
-		// status without bound
-		if (peers_.size() >= MAX_PEERS) {
-			if (!peers_full_)
-				say("uvpn-service: more than " + std::to_string(MAX_PEERS) +
-					      " peers, not showing the rest");
-			peers_full_ = true;
-			return;
-		}
-		peers_.push_back(Peer{name});
-		p = &peers_.back();
-	}
-	bool changed = p->state != state || p->remote != field(m, "remote");
-	if (state != "up")
-		p->up_at = 0;
-	else if (p->state != "up")
-		p->up_at = GetTickCount64();
-	p->kind = field(m, "kind");
-	p->state = state;
-	p->remote = field(m, "remote");
-	p->proto = field(m, "proto");
-	p->addr = field(m, "addr");
-	p->vpn4 = field(m, "vpn4");
-	p->vpn6 = field(m, "vpn6");
-	// either family's: the status keeps one flag
-	p->redirect = field(m, "redirect4") == "1" || field(m, "redirect6") == "1" ? "1" : "";
-	p->dns = field(m, "dns");
-	p->domains = field(m, "domains");
-	p->routes = field(m, "routes");
-	// uvpn always plans the next attempt: retry=0 means it is due now (a
-	// peer whose name lookup runs is connecting)
-	bool has_retry = state == "down" && !field(m, "retry").empty();
-	unsigned long retry = strtoul(field(m, "retry").c_str(), nullptr, 10);
-	p->retry_at = has_retry ? GetTickCount64() + retry * 1000ULL : 0;
-	if (state != "up") {
-		p->rx = p->tx = "0";
-		p->stats_at = 0;
-	}
-	if (changed) {
-		std::string line = "uvpn-service: peer " + name + ": " + state;
-		if (!p->remote.empty())
-			line += " (" + p->remote + (p->proto.empty() ? "" : "/" + p->proto) + ")";
-		if (has_retry)
-			line += retry ? ", retrying in " + std::to_string(retry) + " s"
-				      : std::string(", retrying now");
+	char line[PEERS_LOG];
+	peers_notice(&peers_, &m, GetTickCount64(), line);
+	if (line[0])
 		say(line);
-	}
 	update_state_locked();
-}
-
-// Is a peer up?  The profile counts as connected while one is
-bool Session::any_up_locked() const
-{
-	for (auto &p : peers_)
-		if (p.state == "up")
-			return true;
-	return false;
 }
 
 // connecting <-> connected, from the peers uvpn reports
@@ -496,7 +335,7 @@ void Session::update_state_locked()
 {
 	if (state_ != State::connecting && state_ != State::connected)
 		return;
-	bool up = any_up_locked();
+	bool up = peers_any_up(&peers_);
 	if (up && state_ != State::connected)
 		connected_at_ = GetTickCount64();
 	state_ = up ? State::connected : State::connecting;
@@ -541,8 +380,7 @@ void Session::end_locked()
 		CancelIoEx(uvpn_.chan, nullptr); // the channel thread closes it
 	uvpn_ = Uvpn{};
 	netcfg_end(&net_);
-	peers_.clear();
-	auth_clear_locked();
+	peers_clear(&peers_);
 	state_ = State::disconnected;
 	active_.clear();
 	// a provider's profile holds its keys: gone with its tunnel
@@ -721,7 +559,7 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 		// report, what it said last (a profile it refused, a key that
 		// does not load: uvpn_refusal())
 		std::string why = !last_problem_.empty() ? uvpn_refusal(last_problem_)
-				  : code && peers_.empty() && !last_lines_.empty() ? uvpn_refusal(last_lines_)
+				  : code && !peers_.n && !last_lines_.empty() ? uvpn_refusal(last_lines_)
 								  : "";
 		died_why_ = why.empty() ? "uvpn stopped unexpectedly (exit code " +
 						  std::to_string(code) + "). See Show log."
