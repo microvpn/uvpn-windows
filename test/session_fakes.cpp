@@ -101,8 +101,11 @@ std::wstring profile_path(const std::string &name)
 // setup.h, rdp.h
 
 std::wstring setup::adapter_guid() { return L"{00000000-0000-0000-0000-000000000000}"; }
-std::vector<rdp::Peer> rdp::peers() { return {}; }
-std::string rdp::key(const std::vector<Peer> &) { return {}; }
+int rdp_peers(struct plan_rdp_peer *) { return 0; }
+bool rdp_same(const struct plan_rdp_peer *, int na, const struct plan_rdp_peer *, int nb)
+{
+	return na == nb;
+}
 
 // ---------------------------------------------------------------------
 // launch.h: this program again, as the profile's scenario

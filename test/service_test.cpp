@@ -668,7 +668,7 @@ void test_rdp_pick()
 	const DWORD EST = MIB_TCP_STATE_ESTAB, SYN = MIB_TCP_STATE_SYN_RCVD,
 		    WAIT = MIB_TCP_STATE_TIME_WAIT, RDP = 1234, USER = 5678;
 	SOCKADDR_INET me = v4("10.0.0.5"), me6 = v6("2001:db8:1::5");
-	std::vector<rdp::Conn> c = {
+	std::vector<rdp_conn> c = {
 		{v4("198.51.100.9"), me, 443, EST, RDP},   // another port: not ours
 		{v4("203.0.113.5"), me, 3389, SYN, RDP},   // a SYN can come from anyone: no
 		{v4("192.0.2.7"), me, 3389, EST, RDP},     // a client
@@ -680,18 +680,22 @@ void test_rdp_pick()
 		{v6("2001:db8::1"), me6, 3389, EST, RDP},
 		{v6("fe80::1"), me6, 3389, EST, RDP},      // link-local: no
 	};
-	CHECK_EQ(rdp::key(rdp::pick(c, 3389, RDP)),
-		 std::string("192.0.2.7>10.0.0.5 2001:db8::1>2001:db8:1::5 "));
-	CHECK_EQ(rdp::key(rdp::pick(c, 3390, RDP)), std::string());
+	const plan_rdp_peer want[] = {{v4("192.0.2.7"), me}, {v6("2001:db8::1"), me6}},
+			    other[] = {{v4("192.0.2.7"), me}, {v6("2001:db8::1"), me}};
+	plan_rdp_peer got[PLAN_MAX_RDP];
+	int n = rdp_pick(c.data(), (int)c.size(), 3389, RDP, got);
+	CHECK(rdp_same(got, n, want, 2));
+	CHECK(!rdp_same(got, n, want, 1) && !rdp_same(got, n, other, 2));
+	CHECK(rdp_pick(c.data(), (int)c.size(), 3390, RDP, got) == 0);
 	// Remote Desktop not running: nothing, whatever holds the port
-	CHECK_EQ(rdp::key(rdp::pick(c, 3389, 0)), std::string());
+	CHECK(rdp_pick(c.data(), (int)c.size(), 3389, 0, got) == 0);
 
-	std::vector<rdp::Conn> many;
+	std::vector<rdp_conn> many;
 	for (int i = 0; i < 40; i++) {
 		std::string a = "192.0.2." + std::to_string(i + 1);
 		many.push_back({v4(a.c_str()), me, 3389, EST, RDP});
 	}
-	CHECK(rdp::pick(many, 3389, RDP).size() == rdp::MAX_PEERS);
+	CHECK(rdp_pick(many.data(), (int)many.size(), 3389, RDP, got) == PLAN_MAX_RDP);
 }
 
 int main()

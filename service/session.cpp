@@ -526,22 +526,17 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 {
 	// meanwhile, every second: the Remote Desktop connections' peers stay
 	// outside the tunnel (rdp.h)
-	std::string peers_key;
+	plan_rdp_peer now[PLAN_MAX_RDP], last[PLAN_MAX_RDP];
+	int nlast = 0;
 	while (WaitForSingleObject(proc, 1000) == WAIT_TIMEOUT) {
-		std::vector<rdp::Peer> peers = rdp::peers();
-		std::string k = rdp::key(peers);
-		if (k == peers_key)
+		int n = rdp_peers(now);
+		if (rdp_same(now, n, last, nlast))
 			continue;
-		peers_key = k;
+		memcpy(last, now, sizeof(last));
+		nlast = n;
 		std::lock_guard<std::mutex> l(mu_);
-		if (epoch_ == epoch) {
-			plan_rdp_peer p[PLAN_MAX_RDP];
-			int np = 0;
-			for (auto &x : peers)
-				if (np < PLAN_MAX_RDP)
-					p[np++] = {x.remote, x.local};
-			netcfg_set_rdp(&net_, p, np);
-		}
+		if (epoch_ == epoch)
+			netcfg_set_rdp(&net_, now, n);
 	}
 
 	std::unique_lock<std::mutex> l(mu_);
