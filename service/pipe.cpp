@@ -40,9 +40,9 @@ Msg add_profile(const Msg &req)
 	if (!valid_name(name))
 		return proto::error("invalid profile name '" + name +
 				    "': use letters, digits, space, '-', '_' and '.'");
-	std::string err = check_profile(req.body);
-	if (!err.empty())
-		return proto::error(err);
+	char why[CONTROL_ERR];
+	if (!profile_check(req.body.data(), req.body.size(), why, sizeof(why)))
+		return proto::error(why);
 
 	std::wstring path = profile_path(name), tmp = path + L".tmp";
 	HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,

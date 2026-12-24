@@ -27,6 +27,7 @@
 #include "helper.h"
 #include "fake_netcfg.h"
 #include "netwatch.h"
+#include "control.h"
 #include "profiles.h"
 #include "rdp.h"
 #include "refusal.h"
@@ -336,6 +337,13 @@ std::vector<std::string> uvpn_file_options()
 		names.push_back(body.substr(p, body.find('"', p) - p));
 	}
 	return names;
+}
+
+// Why @text is refused, or ""
+std::string check_profile(const std::string &text)
+{
+	char why[CONTROL_ERR];
+	return profile_check(text.data(), text.size(), why, sizeof(why)) ? "" : why;
 }
 
 void test_check_profile()
