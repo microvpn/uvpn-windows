@@ -4,7 +4,6 @@
 
 #include "provider.h"
 
-#include <userenv.h>
 #include <wtsapi32.h>
 
 #include <memory>
@@ -12,8 +11,8 @@
 
 #include "channel.h"
 #include "profiles.h"
+#include "provider_launch.h"
 #include "seat.h"
-#include "token.h"
 #include "util.h"
 
 using proto::Msg;
@@ -182,117 +181,40 @@ void Providers::follow_users()
 		std::thread(&Providers::stop, this, old).detach();
 }
 
-// With the user's own token, on their session's desktop, in a job of its
-// own; it inherits its end of the channel and nothing else
 void Providers::launch_locked(const P &p)
 {
 	uint64_t now = GetTickCount64();
-	auto failed = [&](const std::string &why) {
+	struct provider_proc u;
+	char why[400];
+	p->restart_at = 0;
+	if (!provider_launch(program_.c_str(), p->session, p->sid.c_str(), &u, why, sizeof(why))) {
 		next_backoff(p->backoff, 0);
 		p->restart_at = now + p->backoff;
-		if (why.empty())
-			return;
-		event_log(EVENTLOG_ERROR_TYPE, L"uvpn-service: cannot start the provider " +
-						       program_ + L": " + util::widen(why));
-		note(p, "cannot start it: " + why + "; again in " +
+		if (!why[0])
+			return; // signed out meanwhile: follow_users() sees
+		event_log(EVENTLOG_ERROR_TYPE, L"uvpn-service: cannot start the provider " + program_ +
+						       L": " + util::widen(why));
+		note(p, std::string("cannot start it: ") + why + "; again in " +
 				std::to_string(p->backoff / 1000) + " s");
-	};
-	p->restart_at = 0;
-	HANDLE tok = nullptr;
-	if (!WTSQueryUserToken(p->session, &tok)) {
-		failed(""); // signed out meanwhile: follow_users() sees
 		return;
 	}
-	// the session's user, still: an id is not a person
-	char sid[SVCLOG_SID];
-	if (!token_sid(tok, sid, sizeof(sid)) || sid != p->sid) {
-		CloseHandle(tok);
-		failed("");
-		return;
-	}
-	HANDLE server = nullptr, client = nullptr;
-	char err[400];
-	if (!channel_make(&server, &client, err, sizeof(err))) {
-		CloseHandle(tok);
-		failed(err); // it closed what it made
-		return;
-	}
-	void *env = nullptr;
-	SIZE_T size = 0;
-	InitializeProcThreadAttributeList(nullptr, 1, 0, &size);
-	std::vector<char> attrs(size);
-	auto *list = (LPPROC_THREAD_ATTRIBUTE_LIST)attrs.data();
-	bool listed = InitializeProcThreadAttributeList(list, 1, 0, &size);
-	// no list, no start: it would inherit every inheritable handle we have
-	if (!listed ||
-	    !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &client,
-				       sizeof(client), nullptr, nullptr) ||
-	    !CreateEnvironmentBlock(&env, tok, FALSE)) {
-		DWORD e = GetLastError();
-		if (listed)
-			DeleteProcThreadAttributeList(list);
-		CloseHandle(tok);
-		CloseHandle(client);
-		CloseHandle(server);
-		failed(util::win_error(e));
-		return;
-	}
-	STARTUPINFOEXW si = {};
-	si.StartupInfo.cb = sizeof(si);
-	wchar_t desktop[] = L"winsta0\\default";
-	si.StartupInfo.lpDesktop = desktop;
-	si.lpAttributeList = list;
-	std::wstring cmd = L"\"" + program_ + L"\" --helper " + std::to_wstring((uintptr_t)client);
-	PROCESS_INFORMATION pi = {};
-	BOOL ok = CreateProcessAsUserW(tok, program_.c_str(), cmd.data(), nullptr, nullptr, TRUE,
-				       CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
-					       CREATE_SUSPENDED | CREATE_NO_WINDOW,
-				       env, nullptr, &si.StartupInfo, &pi);
-	DWORD e = GetLastError();
-	DeleteProcThreadAttributeList(list);
-	DestroyEnvironmentBlock(env);
-	CloseHandle(tok);
-	CloseHandle(client);
-	if (!ok) {
-		CloseHandle(server);
-		failed(util::win_error(e));
-		return;
-	}
-	// it and whatever it starts end together; no job, no start
-	HANDLE job = CreateJobObjectW(nullptr, nullptr);
-	JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
-	li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-	if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li, sizeof(li)) ||
-	    !AssignProcessToJobObject(job, pi.hProcess)) {
-		e = GetLastError();
-		TerminateProcess(pi.hProcess, 1);
-		CloseHandle(pi.hProcess);
-		CloseHandle(pi.hThread);
-		if (job)
-			CloseHandle(job);
-		CloseHandle(server);
-		failed(util::win_error(e));
-		return;
-	}
-	ResumeThread(pi.hThread);
-	CloseHandle(pi.hThread);
-	p->proc = pi.hProcess;
-	p->job = job;
+	p->proc = u.proc;
+	p->job = u.job;
 	p->started_at = now;
 	ph_restarted(&p->host);
 	last_tunnel_.clear(); // a new process hears where the tunnel stands
 	// made under mu_: how long the GUI's status may have waited for it
 	note(p, "started " + util::narrow(program_) + ", process " +
-			std::to_string(pi.dwProcessId) + ", in " +
+			std::to_string(u.pid) + ", in " +
 			std::to_string(GetTickCount64() - now) + " ms");
 	unsigned launch = ++p->launch;
 	{
 		std::lock_guard<std::mutex> w(p->write);
-		p->chan = server;
+		p->chan = u.chan;
 		p->chan_launch = launch;
 		p->deaf = false; // with its channel: a late timeout on the old one is not this one's
 	}
-	std::thread(&Providers::reader, this, p, server, launch).detach();
+	std::thread(&Providers::reader, this, p, u.chan, launch).detach();
 }
 
 // @p is no longer current: told, then gone.  Without mu_
