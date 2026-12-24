@@ -15,9 +15,20 @@
 #include <wtsapi32.h>
 
 #include "channel.h"
+#include "setup.h"
 #include "svclog.h"
 #include "token.h"
 #include "winerr.h"
+
+bool provider_program(wchar_t program[MAX_PATH])
+{
+	DWORD len = MAX_PATH * sizeof(*program);
+
+	if (RegGetValueW(HKEY_LOCAL_MACHINE, SETUP_REG_KEY, L"Provider", RRF_RT_REG_SZ, NULL,
+			 program, &len) != ERROR_SUCCESS)
+		program[0] = 0;
+	return program[0] != 0;
+}
 
 /* The token of @sid in @session; NULL if that is not its user (any more): a
  * session's id is not a person */
