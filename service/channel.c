@@ -105,3 +105,24 @@ bool channel_write(HANDLE chan, const void *buf, DWORD len, DWORD ms)
 	ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
 	return finish(chan, &ov, WriteFile(chan, buf, len, NULL, &ov), &n, ms);
 }
+
+bool channel_read_begin(HANDLE chan, OVERLAPPED *ov, void *buf, DWORD len)
+{
+	return ReadFile(chan, buf, len, NULL, ov) || GetLastError() == ERROR_IO_PENDING;
+}
+
+bool channel_read_end(HANDLE chan, OVERLAPPED *ov, DWORD *n)
+{
+	return GetOverlappedResult(chan, ov, n, TRUE);
+}
+
+void channel_close(HANDLE chan, OVERLAPPED *ov)
+{
+	DWORD n;
+
+	if (ov) {
+		CancelIoEx(chan, ov);
+		GetOverlappedResult(chan, ov, &n, TRUE); /* it is done with the buffer */
+	}
+	CloseHandle(chan);
+}
