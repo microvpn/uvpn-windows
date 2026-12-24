@@ -74,9 +74,9 @@ Msg remove_profile(const std::string &name, struct control *control)
 	return proto::ok();
 }
 
-Msg status(const Caller &c, struct control *control, struct provider *provider)
+Msg status(struct who who, struct control *control, struct provider *provider)
 {
-	char *text = control_status(control, c.who());
+	char *text = control_status(control, who);
 	if (!text)
 		return proto::error("out of memory");
 	Msg m = proto::ok();
@@ -86,7 +86,7 @@ Msg status(const Caller &c, struct control *control, struct provider *provider)
 	for (auto &p : list_profiles())
 		m.set("profile", p);
 	char managed[PROVIDER_STATUS]; // managed mode's, for a provider's user
-	provider_status(provider, c.who(), managed, sizeof(managed));
+	provider_status(provider, who, managed, sizeof(managed));
 	for (auto &f : Msg::decode(managed).fields)
 		m.fields.push_back(f);
 	return m;
@@ -95,10 +95,10 @@ Msg status(const Caller &c, struct control *control, struct provider *provider)
 // Lines from @since on; with @wait_ms, wait that long for one to come.
 // Someone else's lines are left out: the reply then has no body, and next
 // skips them.
-Msg log(uint64_t since, DWORD wait_ms, const Caller &c, struct control *control)
+Msg log(uint64_t since, DWORD wait_ms, struct who who, struct control *control)
 {
 	uint64_t next, epoch;
-	char *text = control_log(control, since, wait_ms, c.who(), &next, &epoch);
+	char *text = control_log(control, since, wait_ms, who, &next, &epoch);
 	if (!text)
 		return proto::error("out of memory");
 	Msg m = proto::ok();
@@ -107,51 +107,51 @@ Msg log(uint64_t since, DWORD wait_ms, const Caller &c, struct control *control)
 	return m.set("next", std::to_string(next)).set("epoch", std::to_string(epoch));
 }
 
-Msg connect(const std::string &name, const Caller &c, struct control *control)
+Msg connect(const std::string &name, struct who who, struct control *control)
 {
 	char err[CONTROL_ERR];
-	return control_connect(control, name.c_str(), c.who(), err, sizeof(err)) ? proto::ok()
+	return control_connect(control, name.c_str(), who, err, sizeof(err)) ? proto::ok()
 										 : proto::error(err);
 }
 
-Msg cr_response(const std::string &text, const Caller &c, struct control *control)
+Msg cr_response(const std::string &text, struct who who, struct control *control)
 {
 	char err[CONTROL_ERR];
-	return control_cr_response(control, text.data(), text.size(), c.who(), err, sizeof(err))
+	return control_cr_response(control, text.data(), text.size(), who, err, sizeof(err))
 		       ? proto::ok()
 		       : proto::error(err);
 }
 
-Msg press(struct provider *provider, const std::string &action, const Caller &c)
+Msg press(struct provider *provider, const std::string &action, struct who who)
 {
 	char err[CONTROL_ERR];
-	return provider_press(provider, action.c_str(), c.who(), err, sizeof(err)) ? proto::ok()
+	return provider_press(provider, action.c_str(), who, err, sizeof(err)) ? proto::ok()
 										   : proto::error(err);
 }
 
-Msg handle(const Msg &req, const Caller &c, struct control *control, struct provider *provider)
+Msg handle(const Msg &req, struct who who, struct control *control, struct provider *provider)
 {
 	std::string cmd = req.get("cmd");
 	if (cmd == "hello")
 		return proto::ok().set("version", std::to_string(proto::VERSION));
 	if (cmd == "status")
-		return status(c, control, provider);
+		return status(who, control, provider);
 	if (cmd == "log")
 		return log(strtoull(req.get("since").c_str(), nullptr, 10),
-			   strtoul(req.get("wait").c_str(), nullptr, 10), c, control);
+			   strtoul(req.get("wait").c_str(), nullptr, 10), who, control);
 	// managed mode (uvpn's docs/GUI-CONTRACT.md): connect with no name is
 	// the provider's tunnel
-	if (cmd == "connect" && req.get("name").empty() && provider_has(provider, c.who()))
-		return press(provider, "connect", c);
+	if (cmd == "connect" && req.get("name").empty() && provider_has(provider, who))
+		return press(provider, "connect", who);
 	if (cmd == "connect")
-		return connect(req.get("name"), c, control);
+		return connect(req.get("name"), who, control);
 	if (cmd == "disconnect")
-		return press(provider, "disconnect", c); // the tunnel, and managed mode's
+		return press(provider, "disconnect", who); // the tunnel, and managed mode's
 	if (cmd == "sign-in" || cmd == "cancel" || cmd == "sign-out" || cmd == "remove-device")
-		return press(provider, cmd, c);
+		return press(provider, cmd, who);
 	if (cmd == "cr-response")
-		return cr_response(req.get("text"), c, control);
-	if ((cmd == "add" || cmd == "remove") && !c.manager)
+		return cr_response(req.get("text"), who, control);
+	if ((cmd == "add" || cmd == "remove") && !who.manager)
 		return proto::error(NOT_MANAGER);
 	if (cmd == "add")
 		return add_profile(req);
@@ -193,8 +193,10 @@ void serve_client(HANDLE pipe, struct control *control, struct provider *provide
 			break;
 		if (ok) {
 			// a client can be impersonated once we have read from it
-			Caller c = identify(pipe);
-			std::string reply = handle(Msg::decode(req), c, control, provider).encode();
+			struct caller c;
+			caller_identify(pipe, &c);
+			std::string reply = handle(Msg::decode(req), {c.sid, c.manager}, control,
+						   provider).encode();
 			if (reply.size() > proto::MAX_MSG)
 				reply = proto::error("reply too large").encode();
 			DWORD w;

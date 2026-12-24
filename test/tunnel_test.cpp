@@ -15,7 +15,6 @@
 #include <string>
 #include <thread>
 
-#include "caller.h"
 #include "profiles.h"
 #include "proto.h"
 #include "tunnel_child.h"
@@ -34,7 +33,7 @@ int g_failed;
 		}                                                                         \
 	} while (0)
 
-const Caller USER{"S-1-5-21-1", false}, OTHER{"S-1-5-21-2", false};
+const struct who USER{"S-1-5-21-1", false}, OTHER{"S-1-5-21-2", false};
 
 // The control under test, as pipe.cpp and the provider use it
 struct {
@@ -42,35 +41,35 @@ struct {
 	char err[CONTROL_ERR];
 
 	proto::Msg result(bool ok) { return ok ? proto::ok() : proto::error(err); }
-	proto::Msg connect(const std::string &name, const Caller &c)
+	proto::Msg connect(const std::string &name, struct who c)
 	{
-		return result(control_connect(ctl, name.c_str(), c.who(), err, sizeof(err)));
+		return result(control_connect(ctl, name.c_str(), c, err, sizeof(err)));
 	}
 	proto::Msg connect_managed(const std::string &text, const std::string &sid)
 	{
 		return result(control_connect_managed(ctl, text.data(), text.size(), sid.c_str(), err,
 						      sizeof(err)));
 	}
-	proto::Msg disconnect(const Caller &c)
+	proto::Msg disconnect(struct who c)
 	{
-		return result(control_disconnect(ctl, c.who(), nullptr, err, sizeof(err)));
+		return result(control_disconnect(ctl, c, nullptr, err, sizeof(err)));
 	}
-	proto::Msg cr_response(const std::string &text, const Caller &c)
+	proto::Msg cr_response(const std::string &text, struct who c)
 	{
-		return result(control_cr_response(ctl, text.data(), text.size(), c.who(), err,
+		return result(control_cr_response(ctl, text.data(), text.size(), c, err,
 						  sizeof(err)));
 	}
-	proto::Msg status(const Caller &c)
+	proto::Msg status(struct who c)
 	{
-		char *text = control_status(ctl, c.who());
+		char *text = control_status(ctl, c);
 		proto::Msg m = proto::Msg::decode(text);
 		free(text);
 		return m;
 	}
-	std::string log(const Caller &c)
+	std::string log(struct who c)
 	{
 		uint64_t next, epoch;
-		char *text = control_log(ctl, 0, 0, c.who(), &next, &epoch);
+		char *text = control_log(ctl, 0, 0, c, &next, &epoch);
 		std::string t = text;
 		free(text);
 		return t;
@@ -397,10 +396,10 @@ void test_managed()
 		CHECK(!control.connect_managed("polite", USER.sid).ok());
 		CHECK(wait_state("connected", 5000) >= 0);
 		CHECK(control.tunnel().managed);
-		CHECK(!control_disconnect_managed(control.ctl, OTHER.sid.c_str())); // not theirs
+		CHECK(!control_disconnect_managed(control.ctl, OTHER.sid)); // not theirs
 		CHECK(state() == "connected");
-		CHECK(control_disconnect_managed(control.ctl, USER.sid.c_str()));
-		control_disconnect_managed(control.ctl, USER.sid.c_str()); // again: nothing more,
+		CHECK(control_disconnect_managed(control.ctl, USER.sid));
+		control_disconnect_managed(control.ctl, USER.sid); // again: nothing more,
 									  // or it is gone already
 		while (state() != "disconnected") // no pause: the next one at once
 			;
@@ -411,7 +410,7 @@ void test_managed()
 	std::ofstream(profile_path("polite")) << "polite";
 	CHECK(control.connect("polite", USER).ok());
 	CHECK(!control.tunnel().managed);
-	CHECK(!control_disconnect_managed(control.ctl, USER.sid.c_str()));
+	CHECK(!control_disconnect_managed(control.ctl, USER.sid));
 	CHECK(control.disconnect(USER).ok());
 	CHECK(wait_state("disconnected", 5000) >= 0);
 }
