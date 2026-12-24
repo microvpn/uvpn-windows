@@ -610,6 +610,34 @@ Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
 	if ((Ctl status) -match 'managed:') { throw 'still managed after the provider was removed' }
 }
 
+# The last test: the adapter it leaves is another one.  The profiles stay
+Test 'Uninstall and install again' {
+	$s = 'C:\Program Files\uvpn\uvpn-service.exe'
+	$id = (Get-ItemProperty HKLM:\SOFTWARE\uvpn).AdapterInstanceId
+	if (-not $id) { throw 'no adapter in the registry' }
+	$p = Start-Process $s '--uninstall' -Wait -PassThru -NoNewWindow
+	if ($p.ExitCode) { throw "--uninstall: exit $($p.ExitCode)" }
+	# listed until its last handle is closed
+	Wait-Until { -not (Get-Service uvpn -ErrorAction SilentlyContinue) } 15 'the service gone'
+	if (Get-PnpDevice -InstanceId $id -ErrorAction SilentlyContinue) { throw "the adapter $id is still there" }
+	if ((Get-ItemProperty HKLM:\SOFTWARE\uvpn -ErrorAction SilentlyContinue).AdapterInstanceId) { throw 'the registry still names the adapter' }
+	# another product's adapter keeps the driver
+	$others = @(Get-PnpDevice -Class Net | Where-Object { $_.HardwareID -contains 'ovpn-dco' }).Count
+	$driver = (pnputil /enum-drivers | Out-String) -match 'ovpn-dco\.inf'
+	if ($driver -and -not $others) { throw 'the driver package is still there' }
+	"the adapter is gone; other adapters: $others, the driver package there: $driver"
+
+	$p = Start-Process $s '--install' -Wait -PassThru -NoNewWindow
+	if ($p.ExitCode) { throw "--install: exit $($p.ExitCode)" }
+	$script:adapter = Get-NetAdapter | Where-Object InterfaceDescription -match 'OpenVPN Data Channel Offload' | Select-Object -First 1
+	if (-not $adapter) { throw 'no adapter after --install' }
+	Wait-Until { State } 15 'the service answering'
+	Ctl connect e2e-split
+	Wait-Until { All-Up 2 } 120 'serverA and serverB up again'
+	Disconnect
+	Assert-Clean 'after the second install'
+}
+
 Ctl remove e2e | Out-Null
 Ctl remove e2e-split | Out-Null
 Ctl remove e2e-halves | Out-Null
