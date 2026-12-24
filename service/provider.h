@@ -18,9 +18,9 @@
 // its user sees it in the status and steers it with the commands of
 // GUI-CONTRACT.md; any other user's GUI sees that it is someone else's.
 //
-// Threads: the watcher follows the users' sessions, restarts a provider that
-// exited and tells it of the tunnel; a reader per start of the provider
-// serves its requests, one at a time; the worker starts the tunnel.
+// Threads: the watcher follows the users' sessions, starts, restarts and
+// ends the provider, serves its requests and tells it of the tunnel; the
+// worker starts the tunnel.
 //
 // Starts: tunnel-up puts its profile in the provider's one slot, next,
 // over any older one not started yet, and wakes the worker.  The worker
@@ -33,8 +33,8 @@
 // worker to give up, and stops the tunnel: all under mu_, so it comes
 // before a start, or after and stops it.
 //
-// Locking: mu_, then a provider's write, then the control's lock: never
-// the other way.  The control never calls in.  Nothing is sent to the
+// Locking: mu_, then the control's lock: never the other way.  The control
+// never calls in.  Nothing is sent to the
 // provider with mu_ held: what a press or a failed start has for it goes in
 // its events, which the watcher sends.
 #pragma once
@@ -84,51 +84,50 @@ public:
 
 private:
 	struct Provider {
-		// mu_ guards all of it but chan, chan_launch and deaf (write)
+		// Under mu_
 		DWORD session = 0;
 		std::string sid;
-		HANDLE proc = nullptr, job = nullptr;
-		unsigned launch = 0;   // its starts: a reader is of one
-		bool stopping = false; // no longer current: its user left, or the service stops
 		struct ph_host host;   // what it said, and the account
 		std::optional<std::string> next; // a profile to start, the newest
 		bool starting = false; // the worker is on it
 		bool give_up = false;  // a cancel: the worker stops where it is
-		uint64_t started_at = 0, restart_at = 0, backoff = 0;
 		std::vector<std::string> events; // for it, in order: the watcher sends them
-		std::mutex write;     // guards chan, chan_launch; one message at a time
-		HANDLE chan = nullptr; // this start's channel, the reader's to close
-		unsigned chan_launch = 0; // whose: a launch number
-		bool deaf = false; // under write: a send timed out, it is sent nothing more
+		// The watcher's alone
+		HANDLE proc = nullptr, job = nullptr, chan = nullptr;
+		OVERLAPPED read = {};  // the read of its next request
+		std::vector<char> request;
+		bool deaf = false; // a send timed out: it is sent nothing more
+		uint64_t started_at = 0, restart_at = 0, backoff = 0;
+		uint64_t kill_at = 0; // of one that leaves
 		Provider();
+		~Provider();
 	};
 	using P = std::shared_ptr<Provider>;
 
+	// The watcher's, down to send_events()
+	void watch();
 	void follow_users();
-	unsigned unread_ = 0; // follow_users()'s alone: ticks the sessions were unread
-	void launch_locked(const P &p);
-	void stop(const P &p);
-	void reader(P p, HANDLE chan, unsigned launch);
-	// a request, under mu_: the reply's text
+	unsigned unread_ = 0; // ticks the sessions were unread
+	void tick();
+	void launch(const P &p);
+	void exited(const P &p);
+	void leave(const P &p); // told to go; left_ sees it out
+	void end(const P &p);	// gone, or it is now
+	void read_next(const P &p);
+	void close_channel(const P &p, bool reading);
+	void serve(const P &p); // its request has come
 	std::string handle_locked(const P &p, const std::string &msg, const char *profile_error);
+	void answer_disk(); // op=disk-encryption: the disks were read
+	// to the provider; nothing if it is gone or deaf
+	void send(const P &p, const std::string &text, bool reply = false);
+	void send_events(const P &p);
+	void work();
 	// no start, and the provider's managed tunnel stopped
 	void cancel_locked(const P &p);
-	// op=disk-encryption: the disks were read
-	void answer_disk();
-	// is @p the current provider, and @launch its start?
-	bool live_locked(const P &p, unsigned launch) const;
-	void watch();
-	void work();
-	// to the provider's channel; with @launch, only if it is that start's;
-	// nothing if it is gone or deaf
-	void send(const P &p, const std::string &text, unsigned launch = 0);
 	// A line of @p's flow, in the log for its user (control_provider_line())
 	void note(const P &p, const std::string &line);
-	// @event for the watcher to send, and the watcher sending them
+	// @event for the watcher to send
 	void tell_locked(const P &p, std::string event);
-	void send_events(const P &p);
-	// the old start's pending read ends: its reader goes
-	void end_reader(const P &p);
 	struct ph_tunnel tunnel_locked(const P &p);
 	bool mine_locked(const Caller &c) const;
 
@@ -141,6 +140,7 @@ private:
 	std::thread watcher_, worker_;
 	std::wstring program_; // as registered when the service started
 	// the watcher's own
+	P leaving_; // no longer current: it has until its kill_at
 	std::string last_tunnel_;
 	uint64_t self_epoch_ = 0; // the epoch of the provider's tunnel, while it was up
 	struct disk disk_;
