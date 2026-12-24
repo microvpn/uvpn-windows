@@ -8,10 +8,10 @@
 
 #include <windows.h>
 
-class Session;
+struct control;
 class Providers;
 
 // Serve clients, one thread each, until @quit is set.  False if the pipe
 // is someone else's (made before the service's first instance): the GUI
 // must not be served by it, nor the service run on without one.
-bool serve(HANDLE quit, Session &session, Providers &providers);
+bool serve(HANDLE quit, struct control *control, Providers &providers);

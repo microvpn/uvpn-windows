@@ -31,7 +31,6 @@ std::wstring data_dir()
 }
 
 std::wstring config_dir() { return data_dir() + L"\\config"; }
-std::wstring log_path() { return data_dir() + L"\\uvpn.log"; }
 
 void event_log(WORD type, const std::wstring &msg)
 {

@@ -33,7 +33,6 @@ constexpr size_t MAX_PROFILE = 256 * 1024;
 
 std::wstring data_dir();   // %ProgramData%\uvpn
 std::wstring config_dir(); // its config, the profiles
-std::wstring log_path();   // the last session's log
 
 // A line for the Application event log, for what cannot go in our log
 void event_log(WORD type, const std::wstring &msg);

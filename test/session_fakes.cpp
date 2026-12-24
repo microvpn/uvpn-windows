@@ -88,7 +88,6 @@ std::wstring data_dir()
 }
 
 std::wstring config_dir() { return data_dir(); }
-std::wstring log_path() { return data_dir() + L"\\uvpn.log"; }
 bool valid_name(const std::string &n) { return !n.empty(); }
 std::vector<std::string> list_profiles() { return {}; }
 std::string check_profile(const std::string &) { return {}; }
