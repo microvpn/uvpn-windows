@@ -4,10 +4,10 @@
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 //
-// connect() starts uvpn (launch.c) and three threads that last as long
-// as it: one takes its output into the log (output.c), the channel thread
-// serves its requests (helper.c), and the watcher waits for it to exit
-// and then ends the session: that is the only place one ends.  Each
+// connect() starts uvpn (launch.c) and two threads that last as long
+// as it: one takes its output into the log (output.c), and the watcher
+// serves its requests (helper.c), waits for it to exit and then ends the
+// session: that is the only place one ends.  Each
 // session has an epoch; a thread of an older one finds it changed and does
 // nothing.  Everything but the output is done under mu_.
 
@@ -15,13 +15,14 @@
 
 #include <windows.h>
 
-#include <map>
+#include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
 #include "caller.h"
+#include "channel.h"
+#include "helper.h"
 #include "launch.h"
 #include "msg.h"
 #include "netcfg.h"
@@ -113,9 +114,12 @@ private:
 	// the servers' host routes follow the network
 	void network_changed();
 
-	void channel(HANDLE chan, uint64_t epoch);
 	void watcher(HANDLE proc, uint64_t epoch);
 	void look_at_rdp();
+	void kill_after(DWORD ms);
+	void read_next();
+	void serve();
+	void channel_closed(DWORD e);
 
 	std::mutex mu_;
 	bool stopping_ = false;      // stop_waiting()
@@ -123,8 +127,7 @@ private:
 	std::string active_; // the profile
 	std::string owner_;  // the SID of the user who connected the last session
 	bool managed_ = false; // a provider's tunnel
-	// uvpn, while a session lasts.  uvpn_.chan is the channel thread's to
-	// close: it is cleared here when that thread is done with it.
+	// uvpn, while a session lasts.  uvpn_.chan is NULL once it closed
 	uvpn_proc uvpn_ = {};
 	output out_ = {}; // what it prints; read once the watcher has finished it
 	peers peers_ = {};                // and the sign-in one waits for
@@ -134,6 +137,11 @@ private:
 	// the watcher's: the Remote Desktop peers it saw last
 	plan_rdp_peer rdp_[PLAN_MAX_RDP];
 	int nrdp_ = 0;
+	// and uvpn's requests: the one being read, and what handles them
+	OVERLAPPED read_ = {0, 0, {}, CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+	std::vector<char> request_ = std::vector<char>(CHANNEL_MAX);
+	std::unique_ptr<helper> helper_{new helper}; // large
+	unsigned refused_ = 0; // of them, this session
 	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
 	svclog log_; // has a lock of its own
 	// starts from the clock, so a restarted service never repeats an
@@ -147,7 +155,6 @@ private:
 	uint64_t died_ = 0; // Tunnel::died
 	std::string died_why_;
 	uint64_t epoch_ = first_epoch();
-	unsigned refused_ = 0;    // uvpn's requests refused this session
 	// used with mu_ held, as is all of netcfg
 	netcfg net_;
 	netwatch watch_;

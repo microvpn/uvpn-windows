@@ -10,9 +10,6 @@
 #include <thread>
 
 #include "channel.h"
-#include "helper.h"
-
-#include <memory>
 #include "rdp.h"
 #include "profiles.h"
 #include "setup.h"
@@ -31,15 +28,7 @@ std::wstring managed_conf()
 constexpr unsigned MAX_REFUSALS_LOGGED = 100; // a session's refused requests
 constexpr DWORD CHAN_SEND_MS = 2000;
 constexpr DWORD RDP_EVERY_MS = 1000;
-
-HANDLE dup(HANDLE h)
-{
-	HANDLE d = nullptr;
-	if (h)
-		DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &d, 0, FALSE,
-				DUPLICATE_SAME_ACCESS);
-	return d;
-}
+constexpr DWORD CLOSED_WAIT_MS = 3000; // for uvpn to exit without its channel
 
 } // namespace
 
@@ -199,7 +188,6 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	kill_at_ = 0;
 	ResetEvent(net_changed_); // one from before is not this tunnel's
 	peers_clear(&peers_);
-	refused_ = 0;
 	say("uvpn-service: connecting " + profile);
 	say("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
 		      " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
@@ -209,7 +197,6 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	if (!output_start(&out_, u.out, &log_))
 		say("uvpn-service: cannot read uvpn's output: " + util::win_error(GetLastError()));
 	uvpn_.out = nullptr; // closed there
-	std::thread(&Session::channel, this, uvpn_.chan, epoch_).detach();
 	std::thread(&Session::watcher, this, uvpn_.proc, epoch_).detach();
 	return proto::ok();
 }
@@ -250,7 +237,7 @@ Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopp
 		state_ = State::disconnecting;
 		say("uvpn-service: disconnecting");
 		send_locked("ev=shutdown\nreason=user\n");
-		kill_at_ = GetTickCount64() + STOP_WAIT_MS;
+		kill_after(STOP_WAIT_MS);
 		SetEvent(wake_);
 	}
 	return proto::ok();
@@ -365,7 +352,7 @@ void Session::end_locked()
 	CloseHandle(uvpn_.job);
 	CloseHandle(uvpn_.proc);
 	if (uvpn_.chan)
-		CancelIoEx(uvpn_.chan, nullptr); // the channel thread closes it
+		channel_close(uvpn_.chan, &read_);
 	uvpn_ = {};
 	netcfg_end(&net_);
 	peers_clear(&peers_);
@@ -386,60 +373,58 @@ void Session::log_slow_locked(uint64_t ms)
 		say("uvpn-service: network settings took " + std::to_string(ms) + " ms");
 }
 
-// Serve uvpn's requests until the channel closes
-void Session::channel(HANDLE chan, uint64_t epoch)
+// uvpn has @ms to exit, or less if it had less already
+void Session::kill_after(DWORD ms)
 {
-	std::unique_ptr<helper> h(new helper); // large: the request and a net-set
-	helper_init(h.get(), &net_, [](void *self, const struct msg *m) {
-		static_cast<Session *>(self)->notice_locked(*m);
-	}, this);
-	std::vector<char> buf(CHANNEL_MAX);
-	char out[4096];
-	for (;;) {
-		DWORD n = 0;
-		if (!channel_read(chan, buf.data(), (DWORD)buf.size(), &n, INFINITE)) {
-			DWORD e = GetLastError();
-			std::lock_guard<std::mutex> l(mu_);
-			if (epoch_ == epoch && e == ERROR_MORE_DATA)
-				say("uvpn-service: message from uvpn too large");
-			break;
-		}
-		std::lock_guard<std::mutex> l(mu_);
-		if (epoch_ != epoch)
-			break;
-		ULONGLONG t0 = GetTickCount64();
-		const char *refused = helper_handle(h.get(), buf.data(), n, out, sizeof(out));
-		if (!strcmp(h->op, "net-set"))
-			log_slow_locked(GetTickCount64() - t0);
-		if (refused && ++refused_ <= MAX_REFUSALS_LOGGED)
-			say(std::string("uvpn-service: refused ") + h->op + ": " +
-				      std::string(refused).substr(0, 200) +
-				      (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)"
-								       : ""));
-		send_locked(out);
-	}
+	ULONGLONG at = GetTickCount64() + ms;
+	kill_at_ = kill_at_ ? std::min(kill_at_, at) : at;
+}
 
-	// Without its channel uvpn is of no use: make sure it exits, which
-	// ends the session (watcher())
-	HANDLE proc = nullptr;
+// Wait for uvpn's next request
+void Session::read_next()
+{
+	if (!channel_read_begin(uvpn_.chan, &read_, request_.data(), (DWORD)request_.size()))
+		channel_closed(GetLastError());
+}
+
+// The read has ended: carry the request out and answer it
+void Session::serve()
+{
+	DWORD n = 0;
+	char out[4096];
+	if (!channel_read_end(uvpn_.chan, &read_, &n)) {
+		channel_closed(GetLastError());
+		return;
+	}
 	{
 		std::lock_guard<std::mutex> l(mu_);
-		if (epoch_ == epoch) {
-			ULONGLONG t0 = GetTickCount64();
-			helper_clear(h.get()); // what net-set put in force
+		ULONGLONG t0 = GetTickCount64();
+		const char *refused =
+			helper_handle(helper_.get(), request_.data(), n, out, sizeof(out));
+		if (!strcmp(helper_->op, "net-set"))
 			log_slow_locked(GetTickCount64() - t0);
-		}
-		if (uvpn_.chan == chan)
-			uvpn_.chan = nullptr; // no more sends; the handle is ours to close
-		if (epoch_ == epoch)
-			proc = dup(uvpn_.proc);
+		if (refused && ++refused_ <= MAX_REFUSALS_LOGGED)
+			say(std::string("uvpn-service: refused ") + helper_->op + ": " +
+			    std::string(refused).substr(0, 200) +
+			    (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)" : ""));
+		send_locked(out);
 	}
-	CloseHandle(chan);
-	if (proc) {
-		if (WaitForSingleObject(proc, 3000) == WAIT_TIMEOUT)
-			TerminateProcess(proc, 1);
-		CloseHandle(proc);
-	}
+	read_next();
+}
+
+// Without its channel uvpn is of no use: what it asked for is undone, and it
+// has a moment to exit
+void Session::channel_closed(DWORD e)
+{
+	std::lock_guard<std::mutex> l(mu_);
+	if (e == ERROR_MORE_DATA)
+		say("uvpn-service: message from uvpn too large");
+	channel_close(uvpn_.chan, nullptr);
+	uvpn_.chan = nullptr;
+	ULONGLONG t0 = GetTickCount64();
+	helper_clear(helper_.get());
+	log_slow_locked(GetTickCount64() - t0);
+	kill_after(CLOSED_WAIT_MS);
 }
 
 // The Remote Desktop connections' peers stay outside the tunnel (rdp.h)
@@ -463,6 +448,11 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 {
 	ULONGLONG rdp_at = GetTickCount64() + RDP_EVERY_MS;
 	nrdp_ = 0;
+	refused_ = 0;
+	helper_init(helper_.get(), &net_, [](void *self, const struct msg *m) {
+		static_cast<Session *>(self)->notice_locked(*m);
+	}, this);
+	read_next();
 	for (;;) {
 		// against the clock on every pass, whatever ended the wait
 		ULONGLONG now = GetTickCount64(), next = rdp_at;
@@ -480,13 +470,17 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 				next = std::min(next, kill_at_);
 		}
 		now = GetTickCount64();
-		HANDLE ev[] = {wake_, proc, net_changed_};
-		DWORD w = WaitForMultipleObjects(3, ev, FALSE,
+		// the first that is set wins: uvpn's requests come last, or a
+		// uvpn that never stops asking would hold up the rest
+		HANDLE ev[] = {wake_, proc, net_changed_, read_.hEvent};
+		DWORD w = WaitForMultipleObjects(uvpn_.chan ? 4 : 3, ev, FALSE,
 						 next > now ? (DWORD)(next - now) : 0);
 		if (w == WAIT_OBJECT_0 + 1)
 			break;
 		if (w == WAIT_OBJECT_0 + 2)
 			network_changed();
+		if (w == WAIT_OBJECT_0 + 3)
+			serve();
 	}
 
 	output_finish(&out_, 2000); // its last lines first
