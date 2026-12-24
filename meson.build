@@ -93,7 +93,7 @@ netset_dep = uvpn_proj.get_variable('netset_dep')
 phost_dep = dependency('uvpn-phost')
 
 executable('uvpn-service',
-  'service/main.cpp', 'service/session.cpp', 'service/svclog.c', 'service/peers.c',
+  'service/main.cpp', 'service/session.cpp', 'service/svclog.c', 'service/output.c', 'service/peers.c',
   'service/launch.c',
   'service/pipe.cpp', 'service/caller.cpp', 'service/profiles.cpp',
   'service/fake_uvpn.cpp', 'service/setup.cpp', 'service/netcfg.c', 'service/plan.c',
@@ -137,7 +137,7 @@ test('service', executable('uvpn-service-test',
 # the network.  A process per test: they wait for timeouts, at the same time
 session_test = executable('uvpn-session-test',
   'test/session_test.cpp', 'test/session_fakes.cpp', 'test/session_child.c',
-  'service/session.cpp', 'service/svclog.c', 'service/peers.c', 'service/netwatch.c',
+  'service/session.cpp', 'service/svclog.c', 'service/output.c', 'service/peers.c', 'service/netwatch.c',
   'service/helper.c',
   'service/msg.c', 'service/channel.c', 'service/winerr.c',
   include_directories : [common_inc, include_directories('service')],

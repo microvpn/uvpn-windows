@@ -105,8 +105,13 @@ int session_child(HANDLE channel, const char *scenario)
 			send_msg("op=hello\nid=3\nversion=3\n");
 	}
 	if (!strcmp(scenario, "net-set")) {
+		char reply[4096];
+
 		request("op=hello\nid=1\nversion=3\n");
-		request("op=net-set\nid=2\naddr=10.8.0.2/24\n");
+		send_msg("op=net-set\nid=2\naddr=10.8.0.2/24\n");
+		printf("asked for a net-set\n");
+		fflush(stdout);
+		read_msg(reply, sizeof(reply));
 		request("op=notice-peer\nid=3\npeer=a\nkind=server\nstate=up\n");
 		wait_shutdown();
 		return 0;

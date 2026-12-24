@@ -6,8 +6,6 @@
 
 #include "session.h"
 
-#include <algorithm>
-#include <chrono>
 #include <thread>
 
 #include "channel.h"
@@ -29,7 +27,6 @@ std::wstring managed_conf()
 	return data_dir() + L"\\managed.conf";
 }
 
-constexpr size_t MAX_LINE = 4096;            // of uvpn's output; the rest is cut
 constexpr unsigned MAX_REFUSALS_LOGGED = 100; // a session's refused requests
 constexpr DWORD CHAN_SEND_MS = 2000;
 
@@ -190,18 +187,12 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	netwatch_ignore(&watch_, net_.luid);
 	ULONGLONG t_net = GetTickCount64() - t0;
 	launch_resume(&u);
-	started_ = GetTickCount64();
-	first_line_ = false;
-	last_problem_.clear();
-	last_lines_.clear();
 
 	epoch_++;
 	svclog_begin(&log_, epoch_, sid.c_str(), log_path().c_str());
 	state_ = State::connecting;
 	active_ = profile;
 	owner_ = sid;
-	HANDLE out = u.out; // the reader's to close
-	u.out = nullptr;
 	uvpn_ = u;
 	peers_clear(&peers_);
 	refused_ = 0;
@@ -211,7 +202,9 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 		      " ms, its process in " + std::to_string(u.create_ms) +
 		      " ms, the adapter cleared in " + std::to_string(t_net) + " ms");
 
-	std::thread(&Session::reader, this, out, epoch_).detach();
+	if (!output_start(&out_, u.out, &log_))
+		say("uvpn-service: cannot read uvpn's output: " + util::win_error(GetLastError()));
+	uvpn_.out = nullptr; // closed there
 	std::thread(&Session::channel, this, uvpn_.chan, epoch_).detach();
 	std::thread(&Session::watcher, this, uvpn_.proc, epoch_).detach();
 	return proto::ok();
@@ -454,75 +447,6 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 	}
 }
 
-// A line of uvpn's output, without its end
-void Session::uvpn_line_locked(std::string line)
-{
-	if (!first_line_) {
-		first_line_ = true;
-		say("uvpn-service: uvpn's first line came " +
-			      std::to_string(GetTickCount64() - started_) +
-			      " ms after it was let run");
-	}
-	// for people only: no events in it
-	std::replace(line.begin(), line.end(), '\0', '?');
-	if (line.find("could not") != std::string::npos ||
-	    line.find(" failed") != std::string::npos) {
-		// without uvpn's time stamp ("2026-12-17 13:03:47.794 ")
-		bool stamped = line.size() > 24 && line[4] == '-' && line[23] == ' ';
-		last_problem_ = stamped ? line.substr(24) : line;
-	}
-	// the last two, short: what it said as it ended (uvpn_refusal())
-	last_lines_ += line.substr(0, 512) + "\n";
-	if (std::count(last_lines_.begin(), last_lines_.end(), '\n') > 2)
-		last_lines_.erase(0, last_lines_.find('\n') + 1);
-	svclog_add_uvpn(&log_, line.c_str());
-}
-
-// Take uvpn's output into the log until it closes
-void Session::reader(HANDLE rd, uint64_t epoch)
-{
-	std::string pending;
-	char buf[4096];
-	DWORD n;
-	bool cutting = false; // dropping the rest of a line too long
-	while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n) {
-		pending.append(buf, n);
-		size_t nl;
-		std::lock_guard<std::mutex> l(mu_);
-		for (;;) {
-			nl = pending.find('\n');
-			if (nl == std::string::npos && pending.size() <= MAX_LINE)
-				break;
-			std::string line;
-			if (nl == std::string::npos || nl > MAX_LINE) {
-				line = pending.substr(0, MAX_LINE) + " [cut]";
-				pending.erase(0, nl == std::string::npos ? pending.size() : nl + 1);
-			} else {
-				line = pending.substr(0, nl);
-				pending.erase(0, nl + 1);
-			}
-			bool rest = cutting;
-			cutting = nl == std::string::npos;
-			if (rest)
-				continue; // the end of a line already cut
-			if (!line.empty() && line.back() == '\r')
-				line.pop_back();
-			if (epoch_ != epoch)
-				continue;
-			uvpn_line_locked(line);
-		}
-	}
-	CloseHandle(rd);
-
-	std::lock_guard<std::mutex> l(mu_);
-	if (epoch_ != epoch)
-		return;
-	if (!pending.empty() && !cutting)
-		uvpn_line_locked(pending);
-	out_done_ = epoch;
-	cv_.notify_all();
-}
-
 // The session lasts as long as uvpn's process, not its output (which uvpn
 // may close and run on), nor its channel.  uvpn_ stays as it is until
 // then: nothing replaces it before state_ is disconnected, which only
@@ -544,9 +468,8 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 			netcfg_set_rdp(&net_, now, n);
 	}
 
-	std::unique_lock<std::mutex> l(mu_);
-	// let the reader take uvpn's last lines first
-	cv_.wait_for(l, std::chrono::seconds(2), [&] { return out_done_ == epoch; });
+	output_finish(&out_, 2000); // its last lines first
+	std::lock_guard<std::mutex> l(mu_);
 	if (epoch_ != epoch)
 		return;
 	DWORD code = 0;
@@ -558,9 +481,14 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 		// a problem it named; else, if it ended before it had a peer to
 		// report, what it said last (a profile it refused, a key that
 		// does not load: uvpn_refusal())
-		std::string why = !last_problem_.empty() ? uvpn_refusal(last_problem_)
-				  : code && !peers_.n && !last_lines_.empty() ? uvpn_refusal(last_lines_)
-								  : "";
+		std::string why, last;
+		for (const char *line : out_.last)
+			if (line[0])
+				last += std::string(line) + "\n";
+		if (out_.problem[0])
+			why = uvpn_refusal(out_.problem);
+		else if (code && !peers_.n && !last.empty())
+			why = uvpn_refusal(last);
 		died_why_ = why.empty() ? "uvpn stopped unexpectedly (exit code " +
 						  std::to_string(code) + "). See Show log."
 					: why + " (uvpn stopped). See Show log.";
