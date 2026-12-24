@@ -4,7 +4,7 @@
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 
-#include "disk.h"
+#include "disk_wmi.h"
 
 #include <wbemidl.h>
 #include <wrl/client.h>
@@ -13,20 +13,20 @@
 
 using Microsoft::WRL::ComPtr;
 
-std::optional<Volume> volume_of(const VolumeRow &r)
+bool volume_of(const VolumeRow &r, struct disk_volume *v)
 {
+	*v = {};
 	if (r.type && *r.type == 2)
-		return std::nullopt; // removable: not the device's own
-	Volume v;
-	v.name = !r.letter.empty() ? r.letter : r.device;
-	v.system = r.type && *r.type == 0;
+		return false; // removable: not the device's own
+	snprintf(v->name, sizeof(v->name), "%s", (!r.letter.empty() ? r.letter : r.device).c_str());
+	v->system = r.type && *r.type == 0;
 	if (r.locked)
-		v.error = "locked";
+		strcpy_s(v->error, "locked");
 	else if (!r.protection || !r.conversion)
-		v.error = "unreadable";
+		strcpy_s(v->error, "unreadable");
 	else
-		v.protection = *r.protection, v.conversion = *r.conversion;
-	return v;
+		v->protection = *r.protection, v->conversion = *r.conversion;
+	return true;
 }
 
 namespace {
@@ -106,58 +106,57 @@ VolumeRow row_of(IWbemServices *svc, IWbemClassObject *o)
 	return r;
 }
 
-DiskRead fail(const char *err)
-{
-	DiskRead d;
-	d.err = err;
-	return d;
-}
-
 } // namespace
 
-DiskRead wmi_read(DWORD timeout_ms)
+// What it could read in @a; an error's code, or ""
+static const char *read_volumes(struct disk_answer *a, DWORD timeout_ms)
 {
 	ULONGLONG deadline = GetTickCount64() + timeout_ms;
+	ComPtr<IWbemLocator> loc;
+	ComPtr<IWbemServices> svc;
+	ComPtr<IEnumWbemClassObject> en;
+	if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER,
+				    IID_PPV_ARGS(&loc))))
+		return "EIO";
+	Bstr ns(L"ROOT\\CIMV2\\Security\\MicrosoftVolumeEncryption");
+	HRESULT hr = loc->ConnectServer(ns, nullptr, nullptr, nullptr,
+					WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &svc);
+	if (hr == WBEM_E_INVALID_NAMESPACE)
+		return "ENOTSUP"; // no BitLocker: Windows Home
+	if (FAILED(hr) || FAILED(blanket(svc.Get())))
+		return "EIO";
+	Bstr wql(L"WQL"), q(L"SELECT * FROM Win32_EncryptableVolume");
+	if (FAILED(svc->ExecQuery(wql, q, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+				  nullptr, &en)) ||
+	    FAILED(blanket(en.Get())))
+		return "EIO";
+	for (;;) {
+		ULONGLONG now = GetTickCount64();
+		if (now >= deadline)
+			return "ETIMEDOUT";
+		ComPtr<IWbemClassObject> o;
+		ULONG got = 0;
+		hr = en->Next((long)(deadline - now), 1, &o, &got);
+		if (hr == WBEM_S_TIMEDOUT)
+			return "ETIMEDOUT";
+		if (FAILED(hr))
+			return "EIO";
+		if (!got)
+			break; // WBEM_S_FALSE: no more
+		if (a->n < DISK_VOLUMES && volume_of(row_of(svc.Get(), o.Get()), &a->v[a->n]))
+			a->n++;
+	}
+	return "";
+}
+
+void disk_read_wmi(struct disk_answer *a, DWORD timeout_ms)
+{
+	*a = {};
 	HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-	DiskRead d = [&] {
-		ComPtr<IWbemLocator> loc;
-		ComPtr<IWbemServices> svc;
-		ComPtr<IEnumWbemClassObject> en;
-		if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER,
-					    IID_PPV_ARGS(&loc))))
-			return fail("EIO");
-		Bstr ns(L"ROOT\\CIMV2\\Security\\MicrosoftVolumeEncryption");
-		HRESULT hr = loc->ConnectServer(ns, nullptr, nullptr, nullptr,
-						WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &svc);
-		if (hr == WBEM_E_INVALID_NAMESPACE)
-			return fail("ENOTSUP"); // no BitLocker: Windows Home
-		if (FAILED(hr) || FAILED(blanket(svc.Get())))
-			return fail("EIO");
-		Bstr wql(L"WQL"), q(L"SELECT * FROM Win32_EncryptableVolume");
-		if (FAILED(svc->ExecQuery(wql, q, WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
-					  nullptr, &en)) ||
-		    FAILED(blanket(en.Get())))
-			return fail("EIO");
-		DiskRead r;
-		for (;;) {
-			ULONGLONG now = GetTickCount64();
-			if (now >= deadline)
-				return fail("ETIMEDOUT");
-			ComPtr<IWbemClassObject> o;
-			ULONG got = 0;
-			hr = en->Next((long)(deadline - now), 1, &o, &got);
-			if (hr == WBEM_S_TIMEDOUT)
-				return fail("ETIMEDOUT");
-			if (FAILED(hr))
-				return fail("EIO");
-			if (!got)
-				break; // WBEM_S_FALSE: no more
-			if (auto v = volume_of(row_of(svc.Get(), o.Get())))
-				r.volumes.push_back(std::move(*v));
-		}
-		return r;
-	}();
+	const char *err = read_volumes(a, timeout_ms);
+	if (err[0])
+		a->n = 0;
+	strcpy_s(a->err, err);
 	if (SUCCEEDED(init))
 		CoUninitialize();
-	return d;
 }

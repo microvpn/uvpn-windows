@@ -23,7 +23,7 @@
 #include <thread>
 #include <vector>
 
-#include "disk.h"
+#include "disk_wmi.h"
 #include "helper.h"
 #include "fake_netcfg.h"
 #include "netwatch.h"
@@ -528,102 +528,60 @@ void test_netwatch()
 void test_volume_of()
 {
 	VolumeRow r;
+	struct disk_volume v;
 	r.letter = "C:", r.device = "\\\\?\\Volume{1}\\", r.type = 0, r.protection = 1,
 	r.conversion = 1;
-	auto v = volume_of(r); // on
-	CHECK(v && v->name == "C:" && v->system && v->protection == 1 && v->conversion == 1 &&
-	      v->error.empty());
+	CHECK(volume_of(r, &v) && !strcmp(v.name, "C:") && v.system && v.protection == 1 && v.conversion == 1 &&
+	      !v.error[0]);
 	r.type = 1, r.protection = 0, r.conversion = 0; // off, a data volume
-	v = volume_of(r);
-	CHECK(v && !v->system && v->protection == 0 && v->conversion == 0 && v->error.empty());
+	CHECK(volume_of(r, &v) && !v.system && v.protection == 0 && v.conversion == 0 && !v.error[0]);
 	r.protection = 0, r.conversion = 2; // encrypting: the numbers, never a verdict
-	v = volume_of(r);
-	CHECK(v && v->protection == 0 && v->conversion == 2 && v->error.empty());
+	CHECK(volume_of(r, &v) && v.protection == 0 && v.conversion == 2 && !v.error[0]);
 	r.protection = 2, r.locked = true; // locked
-	v = volume_of(r);
-	CHECK(v && v->error == "locked");
+	CHECK(volume_of(r, &v) && !strcmp(v.error, "locked"));
 	r.locked = false, r.protection.reset(); // WMI left it out
-	v = volume_of(r);
-	CHECK(v && v->error == "unreadable");
+	CHECK(volume_of(r, &v) && !strcmp(v.error, "unreadable"));
 	r.protection = 1, r.conversion.reset();
-	CHECK(volume_of(r)->error == "unreadable");
+	CHECK(volume_of(r, &v) && !strcmp(v.error, "unreadable"));
 	r.letter.clear(), r.conversion = 1; // no letter: its path
-	v = volume_of(r);
-	CHECK(v && v->name == r.device && v->error.empty());
+	CHECK(volume_of(r, &v) && r.device == v.name && !v.error[0]);
 	r.type = 2; // removable: left out
-	CHECK(!volume_of(r));
+	CHECK(!volume_of(r, &v));
 	r.type.reset(); // no type (older Windows): fixed, not the system's
-	v = volume_of(r);
-	CHECK(v && !v->system);
+	CHECK(volume_of(r, &v) && !v.system);
+}
+
+std::atomic<int> g_reads;
+
+void slow_read(struct disk_answer *a, DWORD timeout_ms)
+{
+	Sleep(300);
+	g_reads++;
+	CHECK(timeout_ms == DISK_TIMEOUT_MS);
+	strcpy_s(a->err, "ENOTSUP");
 }
 
 void test_disk()
 {
-	// the answers, as given
-	for (const char *err : {"ENOTSUP", "ETIMEDOUT", "EIO"}) {
-		Disk d([&](DWORD) { DiskRead r; r.err = err; return r; });
-		std::atomic<int> n{0};
-		std::string got;
-		d.ask([&](const DiskRead &r) { got = r.err; ++n; });
-		CHECK(wait_for(n, 1, 1000) && got == err);
-	}
+	static struct disk d; // a read under way needs it
+	auto a = std::make_unique<struct disk_answer>();
 
-	// one read, kept: asks within the cache are answered from it
-	std::atomic<int> reads{0}, n{0};
-	DWORD timeout = 0;
-	{
-		Disk d(
-			[&](DWORD t) {
-				timeout = t;
-				++reads;
-				DiskRead r;
-				r.volumes.push_back({"C:", true, 1, 1, ""});
-				return r;
-			},
-			300, 1234);
-		size_t vols = 0;
-		d.ask([&](const DiskRead &r) { vols = r.volumes.size(); ++n; });
-		CHECK(wait_for(n, 1, 1000) && vols == 1 && timeout == 1234);
-		d.ask([&](const DiskRead &) { ++n; });
-		CHECK(wait_for(n, 2, 1000) && reads == 1);
-		Sleep(400); // past the cache: read again
-		d.ask([&](const DiskRead &) { ++n; });
-		CHECK(wait_for(n, 3, 1000) && reads == 2);
-	}
+	disk_init(&d, slow_read);
+	ULONGLONG t0 = GetTickCount64();
+	disk_ask(&d);
+	Sleep(50);
+	disk_ask(&d); // during the read: answered by it
+	CHECK(GetTickCount64() - t0 < 250);
+	CHECK(WaitForSingleObject(d.done, 2000) == WAIT_OBJECT_0 && g_reads == 1);
+	disk_last(&d, a.get());
+	CHECK(!strcmp(a->err, "ENOTSUP") && a->n == 0);
+	CHECK(WaitForSingleObject(d.done, 400) == WAIT_TIMEOUT); // once for both
 
-	// asks during a slow read wait for it: one read for them all
-	reads = 0, n = 0;
-	{
-		Disk d(
-			[&](DWORD) {
-				++reads;
-				Sleep(200);
-				return DiskRead{};
-			},
-			0);
-		d.ask([&](const DiskRead &) { ++n; });
-		Sleep(50);
-		for (int i = 0; i < 5; i++)
-			d.ask([&](const DiskRead &) { ++n; });
-		CHECK(wait_for(n, 6, 2000));
-		CHECK(reads <= 2); // the first, then one for the five
-	}
-
-	// stopped during a read: it waits for it, and answers no one
-	n = 0;
-	{
-		Disk d([&](DWORD) {
-			Sleep(200);
-			return DiskRead{};
-		});
-		d.ask([&](const DiskRead &) { ++n; });
-		Sleep(50);
-		d.stop();
-		CHECK(n == 0);
-		d.ask([&](const DiskRead &) { ++n; }); // after stop(): nothing
-		Sleep(100);
-		CHECK(n == 0);
-	}
+	disk_ask(&d); // recent: at once, without a read
+	CHECK(WaitForSingleObject(d.done, 0) == WAIT_OBJECT_0 && g_reads == 1);
+	d.at -= DISK_KEEP_MS; // no longer
+	disk_ask(&d);
+	CHECK(WaitForSingleObject(d.done, 2000) == WAIT_OBJECT_0 && g_reads == 2);
 }
 
 } // namespace

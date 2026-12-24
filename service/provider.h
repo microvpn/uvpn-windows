@@ -58,7 +58,7 @@
 
 class Providers {
 public:
-	explicit Providers(struct control *ctl) : control_(ctl) {}
+	explicit Providers(struct control *ctl) : control_(ctl) { disk_init(&disk_, disk_read_wmi); }
 
 	// Service start: the provider for the user seat.h picks, and the watcher
 	void start();
@@ -113,8 +113,8 @@ private:
 	std::string handle_locked(const P &p, const std::string &msg, const char *profile_error);
 	// no start, and the provider's managed tunnel stopped
 	void cancel_locked(const P &p);
-	// op=disk-encryption: read, then answered from Disk's thread
-	void read_disk_locked(const P &p, uint32_t read);
+	// op=disk-encryption: the disks were read
+	void answer_disk();
 	// is @p the current provider, and @launch its start?
 	bool live_locked(const P &p, unsigned launch) const;
 	void watch();
@@ -143,6 +143,7 @@ private:
 	// the watcher's own
 	std::string last_tunnel_;
 	uint64_t self_epoch_ = 0; // the epoch of the provider's tunnel, while it was up
-	// last, so that it goes first: its thread's answers use the rest
-	Disk disk_;
+	struct disk disk_;
+	P disk_for_; // whose read is under way, and its number for phost
+	uint32_t disk_read_ = 0;
 };

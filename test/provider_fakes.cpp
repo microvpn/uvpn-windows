@@ -298,11 +298,9 @@ std::string check_profile(const std::string &text) { return text == "BAD" ? "a b
 std::atomic<DWORD> fake_disk_ms;
 std::atomic<int> fake_disk_reads;
 
-DiskRead wmi_read(DWORD)
+void disk_read_wmi(struct disk_answer *a, DWORD)
 {
 	Sleep(fake_disk_ms);
 	fake_disk_reads++;
-	DiskRead r;
-	r.volumes.push_back({"C:", true, 1, 1, ""});
-	return r;
+	*a = {"", 1, {{"C:", true, 1, 1, ""}}};
 }

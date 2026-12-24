@@ -123,7 +123,6 @@ void Providers::shutdown()
 	work_.notify_all();
 	watcher_.join();
 	worker_.join();
-	disk_.stop(); // its answers take mu_: not under it
 	if (p)
 		stop(p);
 }
@@ -374,37 +373,45 @@ std::string Providers::handle_locked(const P &p, const std::string &msg, const c
 	} else if (r.action == PH_STOP) {
 		cancel_locked(p);
 	} else if (r.action == PH_READ_DISK) {
-		read_disk_locked(p, r.read);
+		disk_for_ = p; // over an older one: phost has given that up
+		disk_read_ = r.read;
+		disk_ask(&disk_);
 	}
 	return reply;
 }
 
-// op=disk-encryption: Disk reads it on its own thread, maybe from a read
-// of the last seconds; phost drops an answer that comes too late
-void Providers::read_disk_locked(const P &p, uint32_t read)
+// The disks were read, maybe some seconds ago; phost drops an answer that
+// comes too late
+void Providers::answer_disk()
 {
-	disk_.ask([this, p, read](const DiskRead &d) {
-		std::vector<struct ph_volume> v;
-		std::string said = d.err.empty() ? "" : " " + d.err;
-		for (auto &x : d.volumes) {
-			v.push_back({x.name.c_str(), x.system ? 1 : 0, x.protection, x.conversion,
-				     x.error.empty() ? nullptr : x.error.c_str()});
-			said += " " + x.name +
-				(x.error.empty() ? " protection=" + std::to_string(x.protection) +
-							   " conversion=" + std::to_string(x.conversion)
-						 : " " + x.error);
-		}
-		auto o = std::make_unique<Out<PH_READ_MAX>>(); // 24 KiB, off the stack
-		{
-			std::lock_guard<std::mutex> l(mu_);
-			ph_read_done(&p->host, read, d.err.empty() ? nullptr : d.err.c_str(),
-				     v.data(), v.size(), &o->o);
-		}
-		if (!o->o.len || o->o.failed)
-			return; // dropped: phost answered itself, or a newer read is under way
-		note(p, "disk encryption:" + (said.empty() ? std::string(" no volumes") : said));
-		send(p, text(o->o));
-	});
+	auto a = std::make_unique<struct disk_answer>(); // and 24 KiB: off the stack
+	auto o = std::make_unique<Out<PH_READ_MAX>>();
+	struct ph_volume v[DISK_VOLUMES];
+	std::string said;
+	P p;
+
+	disk_last(&disk_, a.get());
+	said = a->err[0] ? std::string(" ") + a->err : a->n ? "" : " no volumes";
+	for (int i = 0; i < a->n; i++) {
+		const struct disk_volume &x = a->v[i];
+		v[i] = {x.name, x.system, x.protection, x.conversion, x.error[0] ? x.error : nullptr};
+		said += std::string(" ") + x.name +
+			(x.error[0] ? std::string(" ") + x.error
+				    : " protection=" + std::to_string(x.protection) +
+					      " conversion=" + std::to_string(x.conversion));
+	}
+	{
+		std::lock_guard<std::mutex> l(mu_);
+		p = std::move(disk_for_);
+		disk_for_ = nullptr;
+		if (!p)
+			return;
+		ph_read_done(&p->host, disk_read_, a->err[0] ? a->err : nullptr, v, a->n, &o->o);
+	}
+	if (!o->o.len || o->o.failed)
+		return; // dropped: phost answered itself, or a newer read is under way
+	note(p, "disk encryption:" + said);
+	send(p, text(o->o));
 }
 
 void Providers::cancel_locked(const P &p)
@@ -471,8 +478,13 @@ void Providers::work()
 // Whose provider runs, its restarts and kills, the tunnel's changes
 void Providers::watch()
 {
-	HANDLE ev[] = {quit_, change_, wake_};
-	while (WaitForMultipleObjects(3, ev, FALSE, 500) != WAIT_OBJECT_0) {
+	HANDLE ev[] = {quit_, change_, wake_, disk_.done};
+	for (;;) {
+		DWORD w = WaitForMultipleObjects(4, ev, FALSE, 500);
+		if (w == WAIT_OBJECT_0)
+			return;
+		if (w == WAIT_OBJECT_0 + 3)
+			answer_disk();
 		// every tick, not only on a notice: one may come before we listen
 		follow_users();
 		P p;
