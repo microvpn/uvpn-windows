@@ -18,20 +18,20 @@
 // its user sees it in the status and steers it with the commands of
 // GUI-CONTRACT.md; any other user's GUI sees that it is someone else's.
 //
-// Threads: the watcher follows the users' sessions, starts, restarts and
-// ends the provider, serves its requests and tells it of the tunnel; the
-// worker starts the tunnel.
+// Threads: one, the watcher.  It follows the users' sessions, starts, restarts
+// and ends the provider, serves its requests, tells it of the tunnel, and
+// starts the tunnel.  The GUI's calls come on threads of their own.
 //
-// Starts: tunnel-up puts its profile in the provider's one slot, next,
-// over any older one not started yet, and wakes the worker.  The worker
-// takes it, stops the provider's own tunnel if one is up (until uvpn can
-// reload, a replace is a stop, then a start), and starts the new one.
-// While it does, the watcher tells the provider nothing; a start that
-// fails is told as ev=tunnel state=down with error=.  A cancel (the
-// user's Disconnect, Sign out or Remove this device, tunnel-down, the user
-// losing the provider to another, the service stopping) empties the slot, tells the
-// worker to give up, and stops the tunnel: all under mu_, so it comes
-// before a start, or after and stops it.
+// Starts: tunnel-up puts its profile in the provider's one slot, next, over
+// any older one not started yet.  The watcher stops the provider's own
+// tunnel if one is up (until uvpn can reload, a replace is a stop, then a
+// start), and starts the new one once that has gone.  Meanwhile it tells the
+// provider nothing; a start that fails is told as ev=tunnel state=down with
+// error=.  A cancel (the user's Disconnect, Sign out or Remove this device,
+// tunnel-down, the user losing the provider to another, the service
+// stopping) empties the slot and stops the tunnel, under mu_, and a start
+// holds mu_ from its look at the slot to its end: a cancel comes before it,
+// or after and stops it.
 //
 // Locking: mu_, then the control's lock: never the other way.  The control
 // never calls in.  Nothing is sent to the
@@ -42,7 +42,6 @@
 #include <windows.h>
 
 #include <atomic>
-#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -89,8 +88,7 @@ private:
 		std::string sid;
 		struct ph_host host;   // what it said, and the account
 		std::optional<std::string> next; // a profile to start, the newest
-		bool starting = false; // the worker is on it
-		bool give_up = false;  // a cancel: the worker stops where it is
+		uint64_t next_at = 0;  // when it came
 		std::vector<std::string> events; // for it, in order: the watcher sends them
 		// The watcher's alone
 		HANDLE proc = nullptr, job = nullptr, chan = nullptr;
@@ -121,7 +119,7 @@ private:
 	// to the provider; nothing if it is gone or deaf
 	void send(const P &p, const std::string &text, bool reply = false);
 	void send_events(const P &p);
-	void work();
+	void start_tunnel(const P &p); // the profile in its slot, if any
 	// no start, and the provider's managed tunnel stopped
 	void cancel_locked(const P &p);
 	// A line of @p's flow, in the log for its user (control_provider_line())
@@ -133,11 +131,10 @@ private:
 
 	struct control *control_;
 	std::mutex mu_;
-	std::condition_variable work_; // a profile in a slot, or quitting
 	P current_; // the user's of the session seat.h picks, or none
 	bool quitting_ = false;
 	HANDLE quit_ = nullptr, change_ = nullptr, wake_ = nullptr;
-	std::thread watcher_, worker_;
+	std::thread watcher_;
 	std::wstring program_; // as registered when the service started
 	// the watcher's own
 	P leaving_; // no longer current: it has until its kill_at

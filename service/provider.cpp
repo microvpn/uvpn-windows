@@ -22,6 +22,7 @@ namespace {
 constexpr DWORD PROVIDER_MAX = 1024 * 1024 + 4096; // a message: a profile, and its keys
 constexpr DWORD SEND_MS = 2000;
 constexpr DWORD TICK_MS = 500;
+constexpr DWORD REPLACE_LOOK_MS = 100; // has the old tunnel gone?
 constexpr size_t EVENTS_MAX = 32; // waiting for the watcher
 constexpr DWORD SHUTDOWN_MS = 5000;  // to exit, after ev=shutdown
 constexpr uint64_t BACKOFF_MAX = 60000;
@@ -103,7 +104,6 @@ void Providers::start()
 	wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // set: there are events to send
 	change_ = CreateEventW(nullptr, FALSE, TRUE, nullptr); // set: look at the sessions now
 	watcher_ = std::thread(&Providers::watch, this);
-	worker_ = std::thread(&Providers::work, this);
 }
 
 void Providers::session_change()
@@ -123,9 +123,7 @@ void Providers::shutdown()
 			cancel_locked(current_); // the tunnel first, now
 	}
 	SetEvent(quit_);
-	work_.notify_all();
 	watcher_.join();
-	worker_.join();
 }
 
 // The provider's session (seat.h) has changed: the old one's provider
@@ -218,7 +216,6 @@ void Providers::exited(const P &p)
 	end(p);
 	std::lock_guard<std::mutex> l(mu_);
 	ph_restarted(&p->host);
-	p->next.reset(); // a profile it gave, not started yet
 }
 
 // @p is no longer current.  One that still leaves has no more time
@@ -324,7 +321,7 @@ struct ph_tunnel Providers::tunnel_locked(const P &p)
 	r.owner = t.state == TUNNEL_DISCONNECTED		 ? PH_NOBODY
 		  : t.managed && t.owner == p->sid ? PH_SELF
 						   : PH_OTHER;
-	r.starting = p->starting || p->next;
+	r.starting = p->next.has_value();
 	return r;
 }
 
@@ -370,7 +367,7 @@ std::string Providers::handle_locked(const P &p, const std::string &msg, const c
 		note(p, "<- " + summary(msg) + refused);
 	if (r.action == PH_START) {
 		p->next = std::string(r.profile, r.profile_len); // over an older one
-		work_.notify_one();
+		p->next_at = GetTickCount64();
 	} else if (r.action == PH_STOP) {
 		cancel_locked(p);
 	} else if (r.action == PH_READ_DISK) {
@@ -418,62 +415,39 @@ void Providers::answer_disk()
 void Providers::cancel_locked(const P &p)
 {
 	p->next.reset();
-	p->give_up = true;
 	control_disconnect_managed(control_, p->sid.c_str());
 }
 
-// The worker: the newest profile in the current provider's slot, started;
-// over its own tunnel, after that one has gone, waited for without mu_
-void Providers::work()
+// The profile in @p's slot, over its own tunnel once that one has gone.  Under
+// mu_ throughout: see "Starts" in provider.h
+void Providers::start_tunnel(const P &p)
 {
-	std::unique_lock<std::mutex> l(mu_);
-	for (;;) {
-		work_.wait(l, [&] { return quitting_ || (current_ && current_->next); });
-		if (quitting_)
-			return;
-		P p = current_;
-		std::string profile = std::move(*p->next);
-		p->next.reset();
-		p->give_up = false;
-		p->starting = true;
-		uint64_t since = GetTickCount64();
-		std::string why;
-		// given up on: a cancel, a newer profile, the user gone, the service stopping
-		while (p == current_ && !quitting_ && !p->give_up && !p->next) {
-			struct tunnel_info t;
-			control_tunnel(control_, &t);
-			if (t.state == TUNNEL_DISCONNECTED) {
-				char err[CONTROL_ERR];
-				if (control_connect_managed(control_, profile.data(), profile.size(),
-							    p->sid.c_str(), err, sizeof(err)))
-					ph_tunnel_up(&p->host);
-				else
-					why = err;
-				break;
-			}
-			if (!(t.managed && t.owner == p->sid)) {
-				why = "another tunnel is up";
-				break;
-			}
-			if (GetTickCount64() - since > PROVIDER_REPLACE_MS) {
-				why = "the old tunnel did not stop";
-				break;
-			}
-			// its own, still there: stopped, and waited for
-			if (t.state != TUNNEL_DISCONNECTING)
-				control_disconnect_managed(control_, p->sid.c_str());
-			l.unlock();
-			Sleep(100);
-			l.lock();
-		}
-		p->starting = false;
-		if (why.empty())
-			continue;
-		Out<> o;
-		struct ph_tunnel t = tunnel_locked(p);
-		ph_tunnel_failed(&p->host, &t, why.c_str(), &o.o);
-		tell_locked(p, text(o.o));
+	std::lock_guard<std::mutex> l(mu_);
+	if (!p->next || p != current_ || quitting_)
+		return;
+	struct tunnel_info t;
+	char why[CONTROL_ERR] = "";
+	control_tunnel(control_, &t);
+	if (t.state == TUNNEL_DISCONNECTED) {
+		if (control_connect_managed(control_, p->next->data(), p->next->size(), p->sid.c_str(),
+					    why, sizeof(why)))
+			ph_tunnel_up(&p->host);
+	} else if (!(t.managed && t.owner == p->sid)) {
+		strcpy_s(why, "another tunnel is up");
+	} else if (GetTickCount64() - p->next_at > PROVIDER_REPLACE_MS) {
+		strcpy_s(why, "the old tunnel did not stop");
+	} else {
+		if (t.state != TUNNEL_DISCONNECTING)
+			control_disconnect_managed(control_, p->sid.c_str());
+		return; // looked at again in REPLACE_LOOK_MS
 	}
+	p->next.reset();
+	if (!why[0])
+		return;
+	Out<> o;
+	struct ph_tunnel down = tunnel_locked(p);
+	ph_tunnel_failed(&p->host, &down, why, &o.o);
+	tell_locked(p, text(o.o));
 }
 
 // Every TICK_MS: whose provider runs, its restart, and what it is told of the
@@ -505,8 +479,8 @@ void Providers::tick()
 					std::to_string(PH_READ_MS / 1000) + " s (ETIMEDOUT)");
 			tell_locked(p, text(late.o));
 		}
-		// a start under way is not the provider's to see: the
-		// worker tells a failure, and the next tick the outcome
+		// a start under way is not the provider's to see: a
+		// failure is told, and the next tick tells the outcome
 		struct ph_tunnel t = tunnel_locked(p);
 		struct tunnel_info st;
 		control_tunnel(control_, &st);
@@ -515,7 +489,7 @@ void Providers::tick()
 		// a tunnel that came and went between two ticks is a change too
 		std::string key = std::to_string(t.state) + " " + std::to_string(t.owner) + " " +
 				  std::to_string(st.epoch);
-		if (!p->starting && !p->next && key != last_tunnel_) {
+		if (!p->next && key != last_tunnel_) {
 			last_tunnel_ = key;
 			// its tunnel ended by itself: the GUI says why
 			if (st.died && st.died == self_epoch_ && t.owner == PH_NOBODY) {
@@ -553,6 +527,11 @@ void Providers::watch()
 		uint64_t now = GetTickCount64(), until = tick_at;
 		if (old && (quit || old->kill_at < until))
 			until = old->kill_at;
+		{
+			std::lock_guard<std::mutex> l(mu_);
+			if (cur && cur->next)
+				until = std::min<uint64_t>(until, now + REPLACE_LOOK_MS);
+		}
 		DWORD w = WaitForMultipleObjects(n, h, FALSE, until > now ? (DWORD)(until - now) : 0);
 		if (w == 0) {
 			quit = true;
@@ -577,6 +556,8 @@ void Providers::watch()
 		else if (w == cur_exit)
 			exited(cur);
 
+		if (cur)
+			start_tunnel(cur);
 		now = GetTickCount64();
 		if (old && (w == old_exit || now >= old->kill_at)) {
 			end(old);
@@ -663,7 +644,7 @@ Msg Providers::disconnect(const Caller &c)
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		p = current_;
-		bool starting = p && (p->starting || p->next);
+		bool starting = p && p->next;
 		// what was stopped, decided under the control's lock
 		struct tunnel_info stopped;
 		bool ok = control_disconnect(control_, c.who(), &stopped, err, sizeof(err));
