@@ -400,6 +400,25 @@ void test_check_profile()
 	CHECK(refused("<ca>\r\n</ca>\r\nconfig x\r\n"));
 	CHECK(refused("<ca>\n</c\ra>\nconfig x\n"));
 
+	// what is wrong, and where: every line counts
+	CHECK_EQ(check_profile("client\n\n<ca>\nx\n</ca>\n--CoNfIg x"),
+		 "option 'config' is not allowed in a profile (line 6)");
+	CHECK_EQ(check_profile("DEV\ttap0"), "'dev tap0' is not supported: uvpn is tun only (line 1)");
+	CHECK_EQ(check_profile("dev"), "'dev ' is not supported: uvpn is tun only (line 1)");
+	CHECK_EQ(check_profile("<ca>\n</ca> x"), "text after </ca> (line 2)");
+	CHECK_EQ(check_profile("<ca>\nx"), "<ca> is not closed");
+	CHECK_EQ(check_profile(std::string("\v\0", 2)), "the profile is not a text file");
+	// one "--" goes, no more; a longer word is another option
+	CHECK_EQ(check_profile("----config x\nconfigs x\nconfig\xe4 x\n"), "");
+	CHECK_EQ(check_profile(std::string(5000, 'c') + "onfig x\n"), "");
+	// what opens a block, and what does not
+	CHECK(refused("<a b>\n</a b>\nconfig x\n"));
+	CHECK(refused("<ca>x>\n</ca>\nconfig x\n"));
+	CHECK(refused("< pull>\n</pull>\nconfig x\n"));
+	for (const char *o : {"<ca> x", "<ca", "<", "</ca>", "</>"})
+		CHECK_EQ(check_profile(std::string(o) + "\nconfig x\n"),
+			 "option 'config' is not allowed in a profile (line 2)");
+
 	// every option uvpn's names_file() lists, refused here too: a new one
 	// there fails this until it is added to check_profile().  Only that
 	// list: options uvpn refuses elsewhere (config, tun-fd in
