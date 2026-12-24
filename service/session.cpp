@@ -7,7 +7,6 @@
 #include "session.h"
 
 #include <algorithm>
-#include <thread>
 
 #include "channel.h"
 #include "rdp.h"
@@ -166,36 +165,38 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	char err[400];
 	if (!launch(path.c_str(), &u, err, sizeof(err)))
 		return proto::error(err);
-	// The adapter is ours now: clear it (another VPN client may have
-	// used it) before uvpn configures it
-	t0 = GetTickCount64();
-	netcfg_begin(&net_, guid.c_str());
-	netwatch_ignore(&watch_, net_.luid);
-	ULONGLONG t_net = GetTickCount64() - t0;
-	launch_resume(&u);
+	HANDLE thread = CreateThread(nullptr, 0, [](void *self) -> DWORD {
+		static_cast<Session *>(self)->watcher();
+		return 0;
+	}, this, CREATE_SUSPENDED, nullptr);
+	if (!thread) {
+		DWORD e = GetLastError();
+		launch_abandon(&u);
+		return proto::error("cannot start a thread: " + util::win_error(e));
+	}
 
 	epoch_++;
 	svclog_begin(&log_, epoch_, sid.c_str(), log_path().c_str());
+	say("uvpn-service: connecting " + profile);
+	say("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
+	    " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
+	    " ms, its process in " + std::to_string(u.create_ms) + " ms");
 	state_ = State::connecting;
 	active_ = profile;
 	owner_ = sid;
 	managed_ = managed;
-	uvpn_ = u;
-	kill_at_ = 0;
+	peers_clear(&peers_);
 	stop_ = Stop::no;
 	answered_ = false;
-	ResetEvent(net_changed_); // one from before is not this tunnel's
-	peers_clear(&peers_);
-	say("uvpn-service: connecting " + profile);
-	say("uvpn-service: uvpn started: adapter found in " + std::to_string(t_adapter) +
-		      " ms, its token and desktop in " + std::to_string(u.prepare_ms) +
-		      " ms, its process in " + std::to_string(u.create_ms) +
-		      " ms, the adapter cleared in " + std::to_string(t_net) + " ms");
 
-	if (!output_start(&out_, u.out, &log_))
-		say("uvpn-service: cannot read uvpn's output: " + util::win_error(GetLastError()));
-	uvpn_.out = nullptr; // closed there
-	std::thread(&Session::watcher, this).detach();
+	// the watcher's from here on.  The last tunnel's has ended: it does
+	// nothing after it says disconnected
+	uvpn_ = u;
+	adapter_ = guid;
+	if (watcher_)
+		CloseHandle(watcher_);
+	watcher_ = thread;
+	ResumeThread(thread);
 	return proto::ok();
 }
 
@@ -273,14 +274,10 @@ void Session::shutdown()
 {
 	netwatch_stop(&watch_);
 	disconnect(Caller::service());
-	for (int i = 0; i < (int)(STOP_WAIT_MS / 100) + 20; i++) {
-		{
-			std::lock_guard<std::mutex> l(mu_);
-			if (state_ == State::disconnected)
-				return;
-		}
-		Sleep(100);
-	}
+	// no tunnel starts any more (stopping_), so this one is the last.  Not
+	// for ever: if a call to Windows hangs, uvpn ends with the service
+	if (watcher_)
+		WaitForSingleObject(watcher_, STOP_WAIT_MS + 2000);
 }
 
 bool Session::may_locked(const Caller &c) const
@@ -438,20 +435,38 @@ void Session::look_at_rdp()
 	netcfg_set_rdp(&net_, now, n);
 }
 
-// The session lasts as long as uvpn's process, not its output (which uvpn
-// may close and run on), nor its channel.  uvpn_ stays as it is until
-// then: nothing replaces it before state_ is disconnected, which only
-// end_locked() sets.
-void Session::watcher()
+// The adapter is ours now (uvpn has it open): clear it, as another VPN client
+// may have used it, and let uvpn run
+void Session::begin()
 {
-	ULONGLONG rdp_at = GetTickCount64() + RDP_EVERY_MS;
+	ULONGLONG t0 = GetTickCount64();
+	netcfg_begin(&net_, adapter_.c_str());
+	netwatch_ignore(&watch_, net_.luid);
+	ResetEvent(net_changed_); // a change from before is not this tunnel's
+	say("uvpn-service: the adapter cleared in " + std::to_string(GetTickCount64() - t0) +
+	    " ms");
+
+	kill_at_ = 0;
 	nrdp_ = 0;
 	refused_ = 0;
 	stop_taken_ = false;
 	helper_init(helper_.get(), &net_, [](void *self, const struct msg *m) {
 		static_cast<Session *>(self)->notice(*m);
 	}, this);
+	launch_resume(&uvpn_);
+	if (!output_start(&out_, uvpn_.out, &log_))
+		say("uvpn-service: cannot read uvpn's output: " +
+		    util::win_error(GetLastError()));
+	uvpn_.out = nullptr; // closed there
 	read_next();
+}
+
+// The tunnel's life, on a thread of its own.  It lasts as long as uvpn's
+// process, not its output (which uvpn may close and run on), nor its channel.
+void Session::watcher()
+{
+	begin();
+	ULONGLONG rdp_at = GetTickCount64() + RDP_EVERY_MS;
 	for (;;) {
 		// against the clock on every pass, whatever ended the wait
 		ULONGLONG now = GetTickCount64(), next = rdp_at;

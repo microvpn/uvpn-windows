@@ -110,6 +110,7 @@ private:
 
 	// the watcher, and what only it calls
 	void watcher();
+	void begin();
 	void end();
 	std::string why_it_ended(DWORD code);
 	void take_requests();
@@ -148,12 +149,14 @@ private:
 	ULONGLONG stop_asked_ = 0;
 	bool answered_ = false;
 	std::string answer_;
+	HANDLE watcher_ = nullptr; // the last tunnel's
 
 	// The watcher's alone, while a tunnel lasts
 	uvpn_proc uvpn_ = {};   // its chan is NULL once that closed
 	output out_ = {};       // what uvpn prints
 	netcfg net_;            // what is set up for it
 	bool stop_taken_ = false; // it was asked to stop: it did not die by itself
+	std::wstring adapter_;  // on this one
 	ULONGLONG kill_at_ = 0; // when it is killed if it still runs; 0: not
 	OVERLAPPED read_ = {0, 0, {}, CreateEventW(nullptr, TRUE, FALSE, nullptr)};
 	std::vector<char> request_ = std::vector<char>(CHANNEL_MAX); // being read

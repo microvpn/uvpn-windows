@@ -292,8 +292,7 @@ static void close_handle(HANDLE *h)
 	*h = NULL;
 }
 
-/* A start that failed: kill it, close everything */
-static void abandon(struct uvpn_proc *u)
+void launch_abandon(struct uvpn_proc *u)
 {
 	if (u->proc)
 		TerminateProcess(u->proc, 1);
@@ -339,7 +338,7 @@ bool launch(const wchar_t *path, struct uvpn_proc *u, char *err, size_t errlen)
 		close_handle(&in[i]);
 	close_handle(&token);
 	if (!ok)
-		abandon(u);
+		launch_abandon(u);
 	return ok;
 }
 

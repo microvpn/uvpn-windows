@@ -66,7 +66,7 @@ void connect(const char *scenario)
 	if (!r.ok())
 		fprintf(stderr, "connect: %s\n", r.get("error").c_str());
 	CHECK(r.ok());
-	CHECK(fake_begun == 1);
+	CHECK(wait_for(1000, [] { return fake_begun == 1; }) >= 0);
 }
 
 // Gone, and the network undone, once
