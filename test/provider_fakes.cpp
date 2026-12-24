@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service tests: what the provider uses, linked in place of the real
-// control.c, provider_launch.c, seat.c, profiles.cpp and disk_wmi.cpp.
+// control.c, provider_launch.c, seat.c, profiles.c and disk_wmi.cpp.
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
