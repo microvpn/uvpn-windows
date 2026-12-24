@@ -15,4 +15,7 @@
 extern std::atomic<int> fake_begun, fake_ended; // netcfg_begin(), netcfg_end() calls
 extern std::atomic<bool> fake_applying;         // a net-set is being applied
 extern std::atomic<DWORD> fake_apply_ms;        // how long one takes
+extern std::atomic<int> fake_net_changes;       // netcfg_network_changed() calls
+extern std::atomic<int> fake_rdp;               // Remote Desktop peers there are
+extern std::atomic<int> fake_rdp_sets;          // netcfg_set_rdp() calls
 extern std::atomic<DWORD> fake_end_ms;          // how long netcfg_end() takes

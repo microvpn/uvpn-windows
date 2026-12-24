@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "channel.h"
 #include "session_child.h"
 
 static HANDLE chan;
@@ -123,8 +124,17 @@ int session_child(HANDLE channel, const char *scenario)
 		}
 		Sleep(INFINITE);
 	}
-	if (!strcmp(scenario, "floods")) {
+	if (!strcmp(scenario, "too-large")) {
+		static char big[CHANNEL_MAX + 1];
+
 		peer_up();
+		memset(big, 'x', sizeof(big));
+		transfer(1, big, sizeof(big));
+		Sleep(INFINITE);
+	}
+	if (!strcmp(scenario, "floods") || !strcmp(scenario, "floods-early")) {
+		if (!strcmp(scenario, "floods"))
+			peer_up();
 		for (;;) /* and never looks for the stop */
 			request("op=hello\nid=3\nversion=3\n");
 	}
