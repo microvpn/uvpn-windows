@@ -157,6 +157,12 @@ test('svclog', executable('uvpn-svclog-test',
   include_directories : include_directories('service'),
   c_args              : win_args))
 
+# What uvpn prints, on its way to the log
+test('output', executable('uvpn-output-test',
+  'test/output_test.c', 'service/output.c', 'service/svclog.c',
+  include_directories : include_directories('service'),
+  c_args              : win_args))
+
 # What uvpn reports of its peers, as the status has it
 test('peers', executable('uvpn-peers-test',
   'test/peers_test.c', 'service/peers.c', 'service/msg.c',
