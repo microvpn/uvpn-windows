@@ -66,9 +66,12 @@ void serve_client(HANDLE pipe, struct control *control, struct provider *provide
 			// a client can be impersonated once we have read from it
 			struct caller c;
 			caller_identify(pipe, &c);
-			std::string reply = answer(req, {c.sid, c.manager}, control, provider);
+			struct text reply = {};
+			answer(req.data(), req.size(), {c.sid, c.manager}, control, provider, &reply);
 			DWORD w;
-			pipe_io(pipe, true, reply.data(), (DWORD)reply.size(), &w);
+			if (!reply.failed)
+				pipe_io(pipe, true, reply.s, (DWORD)reply.len, &w);
+			text_free(&reply);
 			FlushFileBuffers(pipe);
 			break;
 		}

@@ -101,10 +101,14 @@ namespace {
 
 const struct who ADMIN = {"S-ADMIN", true}, USER = {"S-USER", false};
 
-std::string ask(const std::string &req, struct who who = USER)
+std::string ask(std::string req, struct who who = USER)
 {
+	struct text t = {};
 	g_asked.clear();
-	return answer(req, who, nullptr, nullptr);
+	answer(req.data(), req.size(), who, nullptr, nullptr, &t);
+	std::string reply(t.failed ? "failed" : t.s, t.failed ? 6 : t.len);
+	text_free(&t);
+	return reply;
 }
 
 const std::string OK = "ok=1\n";
