@@ -9,6 +9,23 @@
 
 #include <windows.h>
 
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// For C.  The file @name in data_dir()
+void data_file(const wchar_t *name, wchar_t *path, size_t len);
+// The profile @name's file; false if there is no such profile
+bool profile_find(const char *name, wchar_t *path, size_t len);
+// check_profile() of the @n bytes at @text: false with the reason in @err
+bool profile_check(const char *text, size_t n, char *err, size_t errlen);
+
+#ifdef __cplusplus
+}
+
 #include <string>
 #include <vector>
 
@@ -32,3 +49,5 @@ std::vector<std::string> list_profiles(); // sorted
 
 // Is @text a profile the service may give uvpn?  An error, or "".
 std::string check_profile(const std::string &text);
+
+#endif // __cplusplus

@@ -98,10 +98,36 @@ std::wstring profile_path(const std::string &name)
 	return data_dir() + L"\\" + std::wstring(name.begin(), name.end()) + L".conf";
 }
 
+void data_file(const wchar_t *name, wchar_t *path, size_t len)
+{
+	swprintf(path, len, L"%ls\\%ls", data_dir().c_str(), name);
+}
+
+bool profile_find(const char *name, wchar_t *path, size_t len)
+{
+	if (!valid_name(name))
+		return false;
+	std::wstring p = profile_path(name);
+	return p.size() < len && !wcscpy_s(path, len, p.c_str()) &&
+	       GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool profile_check(const char *text, size_t n, char *err, size_t errlen)
+{
+	std::string why = check_profile(std::string(text, n));
+	snprintf(err, errlen, "%s", why.c_str());
+	return why.empty();
+}
+
 // ---------------------------------------------------------------------
 // setup.h, rdp.h
 
 std::wstring setup::adapter_guid() { return L"{00000000-0000-0000-0000-000000000000}"; }
+bool setup_adapter_guid(wchar_t *guid, size_t len)
+{
+	std::wstring g = setup::adapter_guid();
+	return !g.empty() && g.size() < len && !wcscpy_s(guid, len, g.c_str());
+}
 int rdp_peers(struct plan_rdp_peer *) { return 0; }
 bool rdp_same(const struct plan_rdp_peer *, int na, const struct plan_rdp_peer *, int nb)
 {
