@@ -268,20 +268,22 @@ void test_restart()
 	start_with_tunnel();
 	CHECK(press("disconnect") == "");
 	CHECK(hears(0, "ev=user|action=disconnect|"));
+	ULONGLONG t0 = GetTickCount64();
 	order(0, "exit 3");
 	CHECK(logged("it exited with code 3; started again in 1 s"));
 	CHECK(status("account") == "starting");
 	CHECK(press("sign-out") == ""); // while it is gone: not for the next one
-	int ms = wait_for(10000, [] { return started() == 2; });
-	CHECK(ms >= 900);
+	CHECK(wait_for(10000, [] { return started() == 2; }) >= 0);
+	CHECK(GetTickCount64() - t0 >= 1000);
 	CHECK(hears(1, "ev=tunnel|state=down|owner=none|"));
 	order(1, "say op=tunnel-up|id=1||TWO");
 	CHECK(hears(1, "id=1|status=error|errno=EPERM|"));
 	CHECK(!has(heard(1), "ev=user"));
+	t0 = GetTickCount64();
 	order(1, "exit 0");
 	CHECK(logged("it exited with code 0; started again in 2 s"));
-	ms = wait_for(10000, [] { return started() == 3; });
-	CHECK(ms >= 1900);
+	CHECK(wait_for(10000, [] { return started() == 3; }) >= 0);
+	CHECK(GetTickCount64() - t0 >= 2000);
 }
 
 // ... and its tunnel keeps running meanwhile
@@ -349,6 +351,7 @@ void test_user_change()
 	fake_program("stays");
 	start_with_tunnel();
 	fake_program("");
+	ULONGLONG t0 = GetTickCount64();
 	fake_seat(2, "BOB");
 	provider_session_change(g_provider);
 	CHECK(starts(2) && user_of(1) == "BOB");
@@ -357,9 +360,8 @@ void test_user_change()
 	CHECK(hears(0, "ev=shutdown|"));
 	order(0, "say op=tunnel-up|id=9||TWO");
 	CHECK(hears(0, "id=9|status=error|errno=ESHUTDOWN|"));
-	Sleep(3000);
-	CHECK(runs(0));
-	CHECK(wait_for(3500, [] { return !runs(0); }) >= 0);
+	CHECK(wait_for(8000, [] { return !runs(0); }) >= 0);
+	CHECK(GetTickCount64() - t0 >= 5000);
 	CHECK(runs(1) && asked() == "connect ONE\ndisconnect\n");
 }
 
