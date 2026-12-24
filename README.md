@@ -125,10 +125,7 @@ which installs the driver, creates one adapter of its own and registers and
 starts the service. Uninstall runs `uvpn-service --uninstall`, which removes
 that adapter, and the driver package only if no other ovpn-dco adapter is
 left. The service also takes `--ctl status|connect NAME|disconnect|log|add
-FILE|remove NAME` for scripting and testing, and with the registry value
-`HKLM\SOFTWARE\uvpn\HelperTest=1` starts `uvpn-service --fake-uvpn` in uvpn's
-place: it reports what its token allows and sends the requests in the
-profile, for testing the helper without uvpn.
+FILE|remove NAME` for scripting and testing.
 
 ## Tested
 

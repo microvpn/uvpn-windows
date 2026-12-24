@@ -29,7 +29,6 @@
 #include <string>
 #include <thread>
 
-#include "fake_uvpn.h"
 #include "pipe.h"
 #include "profiles.h"
 #include "proto.h"
@@ -227,8 +226,6 @@ int wmain(int argc, wchar_t **argv)
 		return setup::uninstall();
 	if (a == L"--ctl")
 		return ctl(argc - 2, argv + 2);
-	if (a == L"--fake-uvpn")
-		return fake_uvpn(argc - 2, argv + 2);
 
 	g_quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (a == L"--console") {

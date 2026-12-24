@@ -189,7 +189,6 @@ static wchar_t *environment_with(const wchar_t *add)
 /* uvpn's command line, and the folder it runs in: ours */
 static bool command_line(const HANDLE *in, wchar_t *cmd, size_t len, wchar_t dir[MAX_PATH])
 {
-	bool fake = reg_dword(L"HelperTest", 0) != 0;
 	DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH);
 
 	if (!n || n == MAX_PATH) { /* cut short, it names another folder */
@@ -197,8 +196,7 @@ static bool command_line(const HANDLE *in, wchar_t *cmd, size_t len, wchar_t dir
 		return false;
 	}
 	wcsrchr(dir, L'\\')[1] = 0;
-	swprintf(cmd, len, L"\"%ls%ls --helper %llu --config-handle %llu --dco-handle %llu", dir,
-		 fake ? L"uvpn-service.exe\" --fake-uvpn" : L"uvpn.exe\"",
+	swprintf(cmd, len, L"\"%lsuvpn.exe\" --helper %llu --config-handle %llu --dco-handle %llu", dir,
 		 (unsigned long long)(uintptr_t)in[IN_CHAN],
 		 (unsigned long long)(uintptr_t)in[IN_PROFILE],
 		 (unsigned long long)(uintptr_t)in[IN_ADAPTER]);
