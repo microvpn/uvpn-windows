@@ -4,7 +4,6 @@
 
 #include "provider.h"
 
-#include <sddl.h>
 #include <userenv.h>
 #include <wtsapi32.h>
 
@@ -14,6 +13,7 @@
 #include "channel.h"
 #include "profiles.h"
 #include "seat.h"
+#include "token.h"
 #include "util.h"
 
 using proto::Msg;
@@ -37,22 +37,6 @@ std::wstring registered()
 	return buf;
 }
 
-std::string token_sid(HANDLE tok)
-{
-	DWORD len = 0;
-	GetTokenInformation(tok, TokenUser, nullptr, 0, &len);
-	std::vector<char> buf(len);
-	char *s = nullptr;
-	std::string sid;
-	if (len && GetTokenInformation(tok, TokenUser, buf.data(), len, &len) &&
-	    ConvertSidToStringSidA(((TOKEN_USER *)buf.data())->User.Sid, &s)) {
-		sid = s;
-		LocalFree(s);
-	}
-	return sid;
-}
-
-// phost's text, and its buffer freed
 // A message as one line for the log (ph_summary)
 std::string summary(const std::string &msg)
 {
@@ -217,7 +201,8 @@ void Providers::launch_locked(const P &p)
 		return;
 	}
 	// the session's user, still: an id is not a person
-	if (token_sid(tok) != p->sid) {
+	char sid[SVCLOG_SID];
+	if (!token_sid(tok, sid, sizeof(sid)) || sid != p->sid) {
 		CloseHandle(tok);
 		failed("");
 		return;

@@ -5,9 +5,10 @@
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <windows.h>
-#include <sddl.h>
 
 #include "caller.h"
+#include "svclog.h"
+#include "token.h"
 
 // Is @tok (an impersonation token) in any of the groups that manage
 // profiles?
@@ -44,14 +45,10 @@ Caller identify(HANDLE pipe)
 	if (!ok)
 		return c;
 
-	BYTE buf[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+	char sid[SVCLOG_SID];
 	DWORD n;
-	char *s = nullptr;
-	if (GetTokenInformation(tok, TokenUser, buf, sizeof(buf), &n) &&
-	    ConvertSidToStringSidA(((TOKEN_USER *)buf)->User.Sid, &s)) {
-		c.sid = s;
-		LocalFree(s);
-	}
+	token_sid(tok, sid, sizeof(sid));
+	c.sid = sid;
 	c.manager = is_manager(tok);
 	TOKEN_LINKED_TOKEN linked = {};
 	if (!c.manager &&
