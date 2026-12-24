@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * uvpn-service tests: a stand-in for uvpn, started by session_test.cpp as
+ * uvpn-service tests: a stand-in for uvpn, started by tunnel_test.cpp as
  * uvpn is, with the channel and an output pipe.  Its scenario says how it
  * behaves.
  *
@@ -13,7 +13,7 @@
 #include <string.h>
 
 #include "channel.h"
-#include "session_child.h"
+#include "tunnel_child.h"
 
 static HANDLE chan;
 
@@ -75,7 +75,7 @@ static void wait_shutdown(void)
 			return;
 }
 
-int session_child(HANDLE channel, const char *scenario)
+int tunnel_child(HANDLE channel, const char *scenario)
 {
 	chan = channel;
 	setvbuf(stdout, NULL, _IOFBF, 4096);

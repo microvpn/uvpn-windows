@@ -134,10 +134,10 @@ test('service', executable('uvpn-service-test',
                          cpp.find_library('wbemuuid'), cpp.find_library('wtsapi32'),
                          netset_dep]))
 
-# The session: how a tunnel starts and ends, with a stand-in for uvpn and for
+# The tunnel: how one starts and ends, with a stand-in for uvpn and for
 # the network.  A process per test: they wait for timeouts, at the same time
-session_test = executable('uvpn-session-test',
-  'test/session_test.cpp', 'test/session_fakes.cpp', 'test/session_child.c',
+tunnel_test = executable('uvpn-tunnel-test',
+  'test/tunnel_test.cpp', 'test/tunnel_fakes.cpp', 'test/tunnel_child.c',
   'service/control.c', 'service/tunnel.c', 'service/svclog.c', 'service/output.c', 'service/refusal.c', 'service/peers.c', 'service/netwatch.c',
   'service/helper.c',
   'service/msg.c', 'service/channel.c', 'service/winerr.c',
@@ -152,7 +152,7 @@ foreach t : ['disconnect', 'cancel', 'ignores-stop', 'closes-channel', 'never-re
              'floods', 'stop-without-channel', 'asks',
              'disconnect-after-crash', 'managed',
              'floods-early', 'too-large', 'network', 'shutdown-stuck']
-  test('session ' + t, session_test, args : [t], timeout : 60)
+  test('tunnel ' + t, tunnel_test, args : [t], timeout : 60)
 endforeach
 
 # The log "Show log" reads

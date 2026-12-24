@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-// uvpn-service tests: what the session did to the fake network
-// (session_fakes.cpp).
+// uvpn-service tests: what the tunnel did to the fake network
+// (tunnel_fakes.cpp).
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
