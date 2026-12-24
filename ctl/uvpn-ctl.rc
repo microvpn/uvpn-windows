@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: MPL-2.0
+// Copyright (C) 2026 OpenVPN Inc.
+// Author: Lev Stipakov <lev@lestisoftware.fi>
+#define FILE_DESC "uvpn command line"
+#define ORIG_NAME "uvpn-ctl.exe"
+#include "version.rc"
