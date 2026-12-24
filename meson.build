@@ -184,6 +184,22 @@ foreach t : ['start', 'none', 'tunnel-up', 'replace', 'replace-stuck', 'cancel',
   test('provider ' + t, provider_test, args : [t], timeout : 60)
 endforeach
 
+# The GUI's pipe: each request's reply, byte for byte, and how it is served,
+# with a stand-in for the tunnel and the provider
+# (meson doubles a backslash in a define)
+pipe_test_args = win_args + ['-DPIPE_SDDL=L"D:P(A;;GA;;;OW)"',
+                             '-DUVPN_PIPE_NAME=L"\\\\.\\pipe\\uvpn-pipe-test"', '-DDATA_DIR=L"' +
+                             (meson.current_build_dir() / 'pipe-test-data').replace('\\', '/') + '"']
+test('pipe', executable('uvpn-pipe-test',
+  'test/pipe_test.cpp', 'service/pipe.cpp', 'service/answer.cpp', 'service/caller.c',
+  'service/token.c', 'service/profiles.c', 'service/profile_check.c', 'service/eventlog.c',
+  'service/sd.c', 'service/winerr.c',
+  include_directories : [common_inc, include_directories('service')],
+  c_args              : pipe_test_args,
+  cpp_args            : pipe_test_args,
+  dependencies        : [cpp.find_library('advapi32'), cpp.find_library('ole32'),
+                         cpp.find_library('shell32')]))
+
 # The log "Show log" reads
 test('svclog', executable('uvpn-svclog-test',
   'test/svclog_test.c', 'service/svclog.c',
