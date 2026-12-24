@@ -115,6 +115,7 @@ private:
 
 	void channel(HANDLE chan, uint64_t epoch);
 	void watcher(HANDLE proc, uint64_t epoch);
+	void look_at_rdp();
 
 	std::mutex mu_;
 	bool stopping_ = false;      // stop_waiting()
@@ -127,6 +128,11 @@ private:
 	uvpn_proc uvpn_ = {};
 	output out_ = {}; // what it prints; read once the watcher has finished it
 	peers peers_ = {};                // and the sign-in one waits for
+	ULONGLONG kill_at_ = 0; // when uvpn is killed if it still runs; 0: not
+	HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // that changed
+	// the watcher's: the Remote Desktop peers it saw last
+	plan_rdp_peer rdp_[PLAN_MAX_RDP];
+	int nrdp_ = 0;
 	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
 	svclog log_; // has a lock of its own
 	// starts from the clock, so a restarted service never repeats an

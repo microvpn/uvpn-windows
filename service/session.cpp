@@ -6,6 +6,7 @@
 
 #include "session.h"
 
+#include <algorithm>
 #include <thread>
 
 #include "channel.h"
@@ -29,6 +30,7 @@ std::wstring managed_conf()
 
 constexpr unsigned MAX_REFUSALS_LOGGED = 100; // a session's refused requests
 constexpr DWORD CHAN_SEND_MS = 2000;
+constexpr DWORD RDP_EVERY_MS = 1000;
 
 HANDLE dup(HANDLE h)
 {
@@ -194,6 +196,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	active_ = profile;
 	owner_ = sid;
 	uvpn_ = u;
+	kill_at_ = 0;
 	peers_clear(&peers_);
 	refused_ = 0;
 	say("uvpn-service: connecting " + profile);
@@ -224,39 +227,31 @@ bool Session::disconnect_managed(const std::string &sid)
 
 Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopped)
 {
-	HANDLE proc = nullptr;
 	if (stopped)
 		*stopped = Tunnel{};
-	{
-		std::lock_guard<std::mutex> l(mu_);
-		if (state_ == State::disconnected || !uvpn_.proc)
-			return proto::ok();
-		if (managed_sid && !(managed_ && owner_ == *managed_sid))
-			return proto::ok(); // not that tunnel: left alone
-		if (!may_locked(c))
-			return proto::error(NOT_OWNER);
-		if (stopped)
-			*stopped = {name(state_), managed_, owner_, epoch_};
-		if (state_ == State::connecting && !peers_any_up(&peers_)) {
-			// a cancel: no server is up to say goodbye to, and uvpn
-			// may not even be listening yet.  The watcher sees it end
-			// and undoes the network, as for any exit.
-			state_ = State::disconnecting;
-			say("uvpn-service: cancelling");
-			TerminateJobObject(uvpn_.job, 1);
-		} else if (state_ != State::disconnecting) {
-			state_ = State::disconnecting;
-			say("uvpn-service: disconnecting");
-			send_locked("ev=shutdown\nreason=user\n");
-			proc = dup(uvpn_.proc);
-		}
+	std::lock_guard<std::mutex> l(mu_);
+	if (state_ == State::disconnected || !uvpn_.proc)
+		return proto::ok();
+	if (managed_sid && !(managed_ && owner_ == *managed_sid))
+		return proto::ok(); // not that tunnel: left alone
+	if (!may_locked(c))
+		return proto::error(NOT_OWNER);
+	if (stopped)
+		*stopped = {name(state_), managed_, owner_, epoch_};
+	if (state_ == State::connecting && !peers_any_up(&peers_)) {
+		// a cancel: no server is up to say goodbye to, and uvpn
+		// may not even be listening yet.  The watcher sees it end
+		// and undoes the network, as for any exit.
+		state_ = State::disconnecting;
+		say("uvpn-service: cancelling");
+		TerminateJobObject(uvpn_.job, 1);
+	} else if (state_ != State::disconnecting) {
+		state_ = State::disconnecting;
+		say("uvpn-service: disconnecting");
+		send_locked("ev=shutdown\nreason=user\n");
+		kill_at_ = GetTickCount64() + STOP_WAIT_MS;
+		SetEvent(wake_);
 	}
-	if (proc)
-		std::thread([proc] {
-			if (WaitForSingleObject(proc, STOP_WAIT_MS) == WAIT_TIMEOUT)
-				TerminateProcess(proc, 1);
-			CloseHandle(proc);
-		}).detach();
 	return proto::ok();
 }
 
@@ -447,25 +442,49 @@ void Session::channel(HANDLE chan, uint64_t epoch)
 	}
 }
 
+// The Remote Desktop connections' peers stay outside the tunnel (rdp.h)
+void Session::look_at_rdp()
+{
+	plan_rdp_peer now[PLAN_MAX_RDP];
+	int n = rdp_peers(now);
+	if (rdp_same(now, n, rdp_, nrdp_))
+		return;
+	memcpy(rdp_, now, sizeof(rdp_));
+	nrdp_ = n;
+	std::lock_guard<std::mutex> l(mu_);
+	netcfg_set_rdp(&net_, now, n);
+}
+
 // The session lasts as long as uvpn's process, not its output (which uvpn
 // may close and run on), nor its channel.  uvpn_ stays as it is until
 // then: nothing replaces it before state_ is disconnected, which only
 // end_locked() sets.
 void Session::watcher(HANDLE proc, uint64_t epoch)
 {
-	// meanwhile, every second: the Remote Desktop connections' peers stay
-	// outside the tunnel (rdp.h)
-	plan_rdp_peer now[PLAN_MAX_RDP], last[PLAN_MAX_RDP];
-	int nlast = 0;
-	while (WaitForSingleObject(proc, 1000) == WAIT_TIMEOUT) {
-		int n = rdp_peers(now);
-		if (rdp_same(now, n, last, nlast))
-			continue;
-		memcpy(last, now, sizeof(last));
-		nlast = n;
-		std::lock_guard<std::mutex> l(mu_);
-		if (epoch_ == epoch)
-			netcfg_set_rdp(&net_, now, n);
+	ULONGLONG rdp_at = GetTickCount64() + RDP_EVERY_MS;
+	nrdp_ = 0;
+	for (;;) {
+		// against the clock on every pass, whatever ended the wait
+		ULONGLONG now = GetTickCount64(), next = rdp_at;
+		if (now >= rdp_at) {
+			look_at_rdp();
+			next = rdp_at = GetTickCount64() + RDP_EVERY_MS;
+		}
+		{
+			std::lock_guard<std::mutex> l(mu_);
+			if (kill_at_ && now >= kill_at_) {
+				TerminateJobObject(uvpn_.job, 1);
+				kill_at_ = 0;
+			}
+			if (kill_at_)
+				next = std::min(next, kill_at_);
+		}
+		now = GetTickCount64();
+		HANDLE ev[] = {wake_, proc};
+		DWORD w = WaitForMultipleObjects(2, ev, FALSE,
+						 next > now ? (DWORD)(next - now) : 0);
+		if (w == WAIT_OBJECT_0 + 1)
+			break;
 	}
 
 	output_finish(&out_, 2000); // its last lines first
