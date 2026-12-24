@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-// uvpn-service tests: what the session uses, linked in place of the real
+// uvpn-service tests: what the tunnel uses, linked in place of the real
 // launch.c, netcfg.c, profiles.cpp, setup.cpp and rdp.c.  Nothing here
 // touches the network, the adapter or %ProgramData%.
 //
 // Copyright (C) 2026 OpenVPN Inc.
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 
-#include "session_fakes.h"
+#include "tunnel_fakes.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -74,7 +74,7 @@ void netcfg_ifinfo(const struct netcfg *, char *name, size_t len, unsigned long 
 
 // ---------------------------------------------------------------------
 // profiles.h: a profile is the name of a scenario, in a folder of the
-// test's own beside the program: "uvpn-session-test.exe-TEST"
+// test's own beside the program: "uvpn-tunnel-test.exe-TEST"
 
 std::wstring data_dir()
 {
@@ -144,7 +144,7 @@ bool launch(const wchar_t *path, struct uvpn_proc *u, char *err, size_t errlen)
 	std::string scenario;
 	std::ifstream(path) >> scenario;
 
-	std::wstring pipe = L"\\\\.\\pipe\\uvpn-session-test-" +
+	std::wstring pipe = L"\\\\.\\pipe\\uvpn-tunnel-test-" +
 			    std::to_wstring(GetCurrentProcessId()) + L"-" +
 			    std::to_wstring(GetTickCount64());
 	SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
