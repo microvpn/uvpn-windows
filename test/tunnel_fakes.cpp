@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service tests: what the tunnel uses, linked in place of the real
-// launch.c, netcfg.c, profiles.cpp, setup.cpp and rdp.c.  Nothing here
+// launch.c, netcfg.c, profiles.c, setup.cpp and rdp.c.  Nothing here
 // touches the network, the adapter or %ProgramData%.
 //
 // Copyright (C) 2026 OpenVPN Inc.
@@ -76,49 +76,36 @@ void netcfg_ifinfo(const struct netcfg *, char *name, size_t len, unsigned long 
 // profiles.h: a profile is the name of a scenario, in a folder of the
 // test's own beside the program: "uvpn-tunnel-test.exe-TEST"
 
-std::wstring data_dir()
+static std::wstring dir()
 {
-	static const std::wstring dir = [] {
+	static const std::wstring d = [] {
 		wchar_t exe[MAX_PATH];
 		GetModuleFileNameW(nullptr, exe, MAX_PATH);
 		std::string test = __argv[1];
-		std::wstring d = exe + (L"-" + std::wstring(test.begin(), test.end()));
-		CreateDirectoryW(d.c_str(), nullptr);
-		return d;
+		std::wstring s = exe + (L"-" + std::wstring(test.begin(), test.end()));
+		CreateDirectoryW(s.c_str(), nullptr);
+		return s;
 	}();
-	return dir;
-}
-
-std::wstring config_dir() { return data_dir(); }
-bool valid_name(const std::string &n) { return !n.empty(); }
-std::vector<std::string> list_profiles() { return {}; }
-std::string check_profile(const std::string &) { return {}; }
-
-std::wstring profile_path(const std::string &name)
-{
-	return data_dir() + L"\\" + std::wstring(name.begin(), name.end()) + L".conf";
+	return d;
 }
 
 void data_file(const wchar_t *name, wchar_t *path, size_t len)
 {
-	swprintf(path, len, L"%ls\\%ls", data_dir().c_str(), name);
+	swprintf(path, len, L"%ls\\%ls", dir().c_str(), name);
+}
+
+bool profile_path(const char *name, wchar_t *path, size_t len)
+{
+	swprintf(path, len, L"%ls\\%hs.conf", dir().c_str(), name);
+	return name[0] != 0;
 }
 
 bool profile_find(const char *name, wchar_t *path, size_t len)
 {
-	if (!valid_name(name))
-		return false;
-	std::wstring p = profile_path(name);
-	return p.size() < len && !wcscpy_s(path, len, p.c_str()) &&
-	       GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+	return profile_path(name, path, len) && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
-bool profile_check(const char *text, size_t n, char *err, size_t errlen)
-{
-	std::string why = check_profile(std::string(text, n));
-	snprintf(err, errlen, "%s", why.c_str());
-	return why.empty();
-}
+bool profile_check(const char *, size_t, char *, size_t) { return true; }
 
 // ---------------------------------------------------------------------
 // setup.h, rdp.h

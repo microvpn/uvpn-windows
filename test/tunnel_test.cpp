@@ -103,10 +103,17 @@ int wait_state(const char *s, int ms)
 	return wait_for(ms, [&] { return state() == s; });
 }
 
+void write_profile(const char *scenario)
+{
+	wchar_t path[MAX_PATH];
+	profile_path(scenario, path, MAX_PATH);
+	std::ofstream(path) << scenario;
+}
+
 // Connect, with uvpn behaving as @scenario
 void connect(const char *scenario)
 {
-	std::ofstream(profile_path(scenario)) << scenario;
+	write_profile(scenario);
 	proto::Msg r = control.connect(scenario, USER);
 	if (!r.ok())
 		fprintf(stderr, "connect: %s\n", r.get("error").c_str());
@@ -379,7 +386,7 @@ void test_shutdown()
 void test_connect_while_stopping()
 {
 	control_stop_waiting(control.ctl);
-	std::ofstream(profile_path("polite")) << "polite";
+	write_profile("polite");
 	CHECK(!control.connect("polite", USER).ok());
 	CHECK(fake_begun == 0);
 }
@@ -388,8 +395,9 @@ void test_connect_while_stopping()
 // also when the next one starts as soon as this one says disconnected
 void test_managed()
 {
-	const std::wstring conf = data_dir() + L"\\managed.conf";
-	auto stored = [&] { return GetFileAttributesW(conf.c_str()) != INVALID_FILE_ATTRIBUTES; };
+	wchar_t conf[MAX_PATH];
+	data_file(L"managed.conf", conf, MAX_PATH);
+	auto stored = [&] { return GetFileAttributesW(conf) != INVALID_FILE_ATTRIBUTES; };
 	for (int i = 1; i <= 10; i++) {
 		CHECK(control.connect_managed("polite", USER.sid).ok());
 		CHECK(stored());
@@ -407,7 +415,7 @@ void test_managed()
 		CHECK(control.tunnel().died == 0);
 	}
 	// a user's own tunnel is not the provider's to end
-	std::ofstream(profile_path("polite")) << "polite";
+	write_profile("polite");
 	CHECK(control.connect("polite", USER).ok());
 	CHECK(!control.tunnel().managed);
 	CHECK(!control_disconnect_managed(control.ctl, USER.sid));
@@ -419,7 +427,7 @@ void test_managed()
 // How long they take is not what is tested
 void test_reconnect()
 {
-	std::ofstream(profile_path("polite")) << "polite";
+	write_profile("polite");
 	for (int i = 1; i <= 20; i++) {
 		CHECK(control.connect("polite", USER).ok());
 		CHECK(wait_state("connected", 30000) >= 0);

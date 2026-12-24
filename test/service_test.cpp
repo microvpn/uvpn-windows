@@ -311,13 +311,42 @@ void test_helper_notices()
 void test_valid_name()
 {
 	for (const char *n : {"corp", "Corp VPN-2_x.y", "a"})
-		CHECK(valid_name(n));
+		CHECK(profile_valid_name(n));
 	for (const char *n : {"", ".hidden", "trailing.", " lead", "trail ", "a/b", "a\\b",
 			      "..\\x", "a:b", "con*", "a\tb"})
-		CHECK(!valid_name(n));
-	CHECK(valid_name(std::string(64, 'a')));
-	CHECK(!valid_name(std::string(65, 'a')));
-	CHECK(!valid_name(std::string("a\0b", 3)));
+		CHECK(!profile_valid_name(n));
+	CHECK(profile_valid_name(std::string(64, 'a').c_str()));
+	CHECK(!profile_valid_name(std::string(65, 'a').c_str()));
+}
+
+// The profiles there are: sorted, and only what may be one
+void test_profile_list()
+{
+	wchar_t dir[MAX_PATH], path[MAX_PATH];
+	data_file(L"", dir, MAX_PATH);
+	CreateDirectoryW(dir, nullptr);
+	data_file(L"config", dir, MAX_PATH);
+	CreateDirectoryW(dir, nullptr);
+	const std::wstring in = std::wstring(dir) + L"\\";
+	const wchar_t *files[] = {L"b.conf", L"a b.conf", L"B.CONF.conf", L".x.conf", L"c+d.conf",
+				  L"\u00e4.conf", L"e.conf.tmp", L"f.config", L"g.txt"};
+	for (const wchar_t *f : files)
+		std::ofstream(in + f) << "x";
+	profile_name *names;
+	int n = profile_list(&names);
+	std::string all;
+	for (int i = 0; i < n; i++)
+		all += std::string(names[i]) + "|";
+	free(names);
+	CHECK_EQ(all, "B.CONF|a b|b|");
+	CHECK(profile_find("a b", path, MAX_PATH) && in + L"a b.conf" == path);
+	CHECK(!profile_find("a", path, MAX_PATH));
+	CHECK(profile_path("a", path, MAX_PATH) && in + L"a.conf" == path);
+	CHECK(!profile_path("..", path, MAX_PATH) && !profile_path("a", path, 5));
+	for (const wchar_t *f : files)
+		DeleteFileW((in + f).c_str());
+	CHECK(profile_list(&names) == 0);
+	free(names);
 }
 
 // The options uvpn's names_file() (subprojects/uvpn/src/config.c) names:
@@ -708,6 +737,7 @@ int main()
 	test_netset_partial();
 	test_helper_notices();
 	test_valid_name();
+	test_profile_list();
 	test_check_profile();
 	test_uvpn_refusal();
 	test_pick();

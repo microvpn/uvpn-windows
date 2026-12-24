@@ -10,7 +10,7 @@
 //   uvpn-service --uninstall      undo --install (admin)
 //
 // It keeps profiles (uvpn configs) in %ProgramData%\uvpn\config
-// (profiles.cpp), serves the pipe protocol in common/proto.h (pipe.cpp),
+// (profiles.c), serves the pipe protocol in common/proto.h (pipe.cpp),
 // and runs one uvpn.exe at a time on the adapter --install created
 // (tunnel.c).  uvpn runs without privileges (launch.c) and asks the
 // service, over a channel of its own, for what needs them (helper.cpp, and
@@ -76,8 +76,7 @@ bool run()
 {
 	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
 	if (!make_dirs()) {
-		fprintf(stderr, "uvpn-service: cannot set up %ls: see the Application event log\n",
-			data_dir().c_str());
+		fprintf(stderr, "uvpn-service: cannot set up its folders: see the Application event log\n");
 		return false;
 	}
 	// never destroyed: detached threads may use it until the process ends
