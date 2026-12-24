@@ -215,8 +215,8 @@ void serve_client(HANDLE pipe, struct control *control, struct provider *provide
 
 bool serve(HANDLE quit, struct control *control, struct provider *provider)
 {
-	Sd sd(SDDL_PIPE);
-	if (!sd.valid()) {
+	SECURITY_ATTRIBUTES sa; // kept: the pipe is made as long as the service runs
+	if (!sd_make(SDDL_PIPE, &sa)) {
 		fprintf(stderr, "uvpn-service: the pipe's security descriptor: %s\n",
 			util::win_error(GetLastError()).c_str());
 		return false;
@@ -232,7 +232,7 @@ bool serve(HANDLE quit, struct control *control, struct provider *provider)
 			PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT |
 				PIPE_REJECT_REMOTE_CLIENTS,
 			MAX_CLIENTS, (DWORD)proto::MAX_MSG, (DWORD)proto::MAX_MSG, 0,
-			&sd.sa);
+			&sa);
 		if (pipe == INVALID_HANDLE_VALUE) {
 			// ERROR_PIPE_BUSY: MAX_CLIENTS served; one more when one ends
 			if (GetLastError() != ERROR_PIPE_BUSY)

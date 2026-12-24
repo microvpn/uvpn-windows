@@ -1,27 +1,27 @@
-// SPDX-License-Identifier: MPL-2.0
-// uvpn-service: a security descriptor from SDDL, for CreateFile and
-// friends.  One that could not be made is not valid(), and must not be
-// used: its sa would be the default security, not a refusal.
-//
-// Copyright (C) 2026 OpenVPN Inc.
-// Author: Lev Stipakov <lev@lestisoftware.fi>
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * uvpn-service: a security descriptor from its text (SDDL)
+ *
+ * Copyright (C) 2026 OpenVPN Inc.
+ * Author: Lev Stipakov <lev@lestisoftware.fi>
+ */
+#ifndef UVPN_SD_H
+#define UVPN_SD_H
 
-#pragma once
-
+#include <stdbool.h>
 #include <windows.h>
-#include <sddl.h>
 
-struct Sd {
-	PSECURITY_DESCRIPTOR sd = nullptr;
-	SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, FALSE};
-	explicit Sd(const wchar_t *sddl)
-	{
-		if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd,
-									 nullptr))
-			sa.lpSecurityDescriptor = sd;
-	}
-	~Sd() { LocalFree(sd); }
-	bool valid() const { return sd != nullptr; }
-	Sd(const Sd &) = delete;
-	Sd &operator=(const Sd &) = delete;
-};
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* @sa for CreateFile() and friends, from @sddl; its lpSecurityDescriptor is
+ * for LocalFree().  False with GetLastError() if it cannot be made: then @sa
+ * must not be used, it would be the default security, not a refusal. */
+bool sd_make(const wchar_t *sddl, SECURITY_ATTRIBUTES *sa);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* UVPN_SD_H */
