@@ -6,10 +6,11 @@
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 
 #include <windows.h>
-#include <sddl.h>
 #include <wtsapi32.h>
 
 #include "seat.h"
+#include "svclog.h"
+#include "token.h"
 
 const Seat *pick(const std::vector<Seat> &seats, DWORD console, DWORD keep,
 		 const std::string &keep_sid)
@@ -45,16 +46,9 @@ bool user_of(DWORD session, std::string *sid)
 		return err == ERROR_NO_TOKEN || err == ERROR_FILE_NOT_FOUND ||
 		       err == ERROR_CTX_WINSTATION_NOT_FOUND;
 	}
-	DWORD len = 0;
-	GetTokenInformation(tok, TokenUser, nullptr, 0, &len);
-	std::vector<char> buf(len);
-	char *s = nullptr;
-	bool ok = len && GetTokenInformation(tok, TokenUser, buf.data(), len, &len) &&
-		  ConvertSidToStringSidA(((TOKEN_USER *)buf.data())->User.Sid, &s);
-	if (ok) {
-		*sid = s;
-		LocalFree(s);
-	}
+	char s[SVCLOG_SID];
+	bool ok = token_sid(tok, s, sizeof(s));
+	*sid = s;
 	CloseHandle(tok);
 	return ok;
 }
