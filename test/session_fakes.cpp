@@ -22,6 +22,7 @@
 std::atomic<int> fake_begun, fake_ended;
 std::atomic<bool> fake_applying;
 std::atomic<DWORD> fake_apply_ms, fake_end_ms;
+std::atomic<int> fake_net_changes, fake_rdp, fake_rdp_sets;
 
 // ---------------------------------------------------------------------
 // netcfg.h
@@ -42,8 +43,9 @@ bool netcfg_begin(struct netcfg *n, const wchar_t *)
 	return true;
 }
 
-int netcfg_apply(struct netcfg *, const struct uvpn_netset *want, char *, size_t)
+int netcfg_apply(struct netcfg *n, const struct uvpn_netset *want, char *, size_t)
 {
+	n->dns_block = want->naddr ? INVALID_HANDLE_VALUE : nullptr; // for the status
 	if (!want->naddr)
 		return 0; // helper_clear()'s
 	fake_applying = true;
@@ -52,8 +54,8 @@ int netcfg_apply(struct netcfg *, const struct uvpn_netset *want, char *, size_t
 	return want->naddr;
 }
 
-void netcfg_set_rdp(struct netcfg *, const struct plan_rdp_peer *, int) {}
-void netcfg_network_changed(struct netcfg *) {}
+void netcfg_set_rdp(struct netcfg *, const struct plan_rdp_peer *, int) { fake_rdp_sets++; }
+void netcfg_network_changed(struct netcfg *) { fake_net_changes++; }
 
 void netcfg_end(struct netcfg *n)
 {
@@ -127,7 +129,7 @@ bool setup_adapter_guid(wchar_t *guid, size_t len)
 	std::wstring g = setup::adapter_guid();
 	return !g.empty() && g.size() < len && !wcscpy_s(guid, len, g.c_str());
 }
-int rdp_peers(struct plan_rdp_peer *) { return 0; }
+int rdp_peers(struct plan_rdp_peer *) { return fake_rdp; }
 bool rdp_same(const struct plan_rdp_peer *, int na, const struct plan_rdp_peer *, int nb)
 {
 	return na == nb;

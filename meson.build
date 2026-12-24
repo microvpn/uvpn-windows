@@ -150,7 +150,8 @@ foreach t : ['disconnect', 'cancel', 'ignores-stop', 'closes-channel', 'never-re
              'slow-net-set', 'cancel-in-net-set', 'last-lines', 'refuses', 'shutdown',
              'connect-while-stopping', 'reconnect',
              'floods', 'stop-without-channel', 'asks',
-             'disconnect-after-crash', 'managed']
+             'disconnect-after-crash', 'managed',
+             'floods-early', 'too-large', 'network', 'shutdown-stuck']
   test('session ' + t, session_test, args : [t], timeout : 60)
 endforeach
 

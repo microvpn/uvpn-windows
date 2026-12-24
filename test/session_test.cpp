@@ -18,8 +18,8 @@
 #include "caller.h"
 #include "profiles.h"
 #include "proto.h"
-#include "control.h"
 #include "session_child.h"
+#include "tunnel.h" // for its netwatch
 
 namespace {
 
@@ -207,6 +207,53 @@ void test_floods()
 	check_ended();
 }
 
+// The same before a server is up, where a stop is a cancel
+void test_floods_early()
+{
+	connect("floods-early");
+	Sleep(300);
+	CHECK(session.disconnect(USER).ok());
+	CHECK(wait_state("disconnected", 3000) >= 0);
+	check_ended();
+}
+
+// A message too large is the end of its channel
+void test_too_large()
+{
+	connect("too-large");
+	CHECK(wait_state("disconnected", 8000) >= 0);
+	check_ended();
+	CHECK(logged("message from uvpn too large"));
+}
+
+// While a tunnel is up: the network changes, a Remote Desktop peer comes
+void test_network()
+{
+	CHECK(netwatch_start(&session.s->watch, false) == NO_ERROR);
+	connect("polite");
+	CHECK(wait_state("connected", 5000) >= 0);
+	netwatch_note(&session.s->watch, NET_LUID{1}, MibAddInstance);
+	CHECK(wait_for(4000, [] { return fake_net_changes == 1; }) >= 0);
+	fake_rdp = 1;
+	CHECK(wait_for(3000, [] { return fake_rdp_sets == 1; }) >= 0);
+	Sleep(1500);
+	CHECK(fake_net_changes == 1 && fake_rdp_sets == 1); // each once
+	CHECK(session.disconnect(USER).ok());
+	CHECK(wait_state("disconnected", 5000) >= 0);
+}
+
+// The service stops though a call to Windows hangs
+void test_shutdown_stuck()
+{
+	fake_apply_ms = 60000;
+	connect("net-set");
+	CHECK(wait_for(5000, [] { return fake_applying.load(); }) >= 0);
+	ULONGLONG t0 = GetTickCount64();
+	control_stop_waiting(session.s);
+	control_shutdown(session.s);
+	CHECK(GetTickCount64() - t0 < 20000 && fake_applying);
+}
+
 // Without its channel uvpn has 3 s to exit, then it is killed
 void test_closes_channel()
 {
@@ -256,6 +303,7 @@ void test_slow_net_set()
 	CHECK(GetTickCount64() - t0 < 500 && fake_applying);
 	CHECK(wait_state("connected", 5000) >= 0);
 	CHECK(logged("network settings took"));
+	CHECK(session.status(USER).get("dns-block") == "1");
 	CHECK(session.disconnect(USER).ok());
 	CHECK(wait_state("disconnected", 5000) >= 0);
 	check_ended();
@@ -392,6 +440,10 @@ const struct {
 	{"cancel", test_cancel},
 	{"ignores-stop", test_ignores_stop},
 	{"asks", test_asks},
+	{"floods-early", test_floods_early},
+	{"too-large", test_too_large},
+	{"network", test_network},
+	{"shutdown-stuck", test_shutdown_stuck},
 	{"floods", test_floods},
 	{"closes-channel", test_closes_channel},
 	{"stop-without-channel", test_stop_without_channel},
