@@ -12,12 +12,12 @@
 param([Parameter(Mandatory)][string]$Dir)
 
 $ErrorActionPreference = 'Stop'
-$c = 'C:\Program Files\uvpn\uvpn-service.exe'
+$c = 'C:\Program Files\uvpn\uvpn-ctl.exe'
 $servers = @{ A = $env:E2E_SERVER_A; B = $env:E2E_SERVER_B; C = $env:E2E_SERVER_C
 	D = $env:E2E_SERVER_D; E = $env:E2E_SERVER_E }
 $results = [ordered]@{}
 
-function Ctl { & $c --ctl @args 2>&1 | Out-String }
+function Ctl { & $c @args 2>&1 | Out-String }
 
 function State { (Ctl status) -split "`n" | Where-Object { $_ -match '^state:' } | Select-Object -First 1 }
 
@@ -434,7 +434,7 @@ Test 'A standard user connects, but cannot add profiles' {
 		Copy-Item "$Dir\three-servers.conf" C:\Users\Public\e2e.conf
 		function As-User([string[]]$a) {
 			$o = Join-Path $env:TEMP "e2e-user-$([guid]::NewGuid()).txt"
-			$p = Start-Process $c -ArgumentList (@('--ctl') + $a) -Credential $cred -Wait -PassThru `
+			$p = Start-Process $c -ArgumentList $a -Credential $cred -Wait -PassThru `
 				-RedirectStandardOutput $o -RedirectStandardError "$o.err" -WorkingDirectory C:\Users\Public
 			[pscustomobject]@{ Code = $p.ExitCode; Out = (Get-Content $o, "$o.err" -Raw -ErrorAction SilentlyContinue) -join '' }
 		}
@@ -454,7 +454,7 @@ Test 'A standard user connects, but cannot add profiles' {
 
 # Managed mode: the mock provider (test/provider) registered as the
 # provider, run by the service for the user at the console (this runner),
-# driven through --ctl as the GUI drives it; the tunnel is two-servers.conf
+# driven through uvpn-ctl as the GUI drives it; the tunnel is two-servers.conf
 Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
 	$console = (Get-CimInstance Win32_ComputerSystem).UserName
 	if ($console -ne "$env:COMPUTERNAME\$env:USERNAME") {
@@ -590,7 +590,7 @@ Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
 			$cred = [pscredential]::new("$env:COMPUTERNAME\$user", $sec)
 			function As-Other([string[]]$a) {
 				$o = Join-Path $env:TEMP "e2e-other-$([guid]::NewGuid()).txt"
-				$p = Start-Process $c -ArgumentList (@('--ctl') + $a) -Credential $cred -Wait -PassThru `
+				$p = Start-Process $c -ArgumentList $a -Credential $cred -Wait -PassThru `
 					-RedirectStandardOutput $o -RedirectStandardError "$o.err" -WorkingDirectory C:\Users\Public
 				[pscustomobject]@{ Code = $p.ExitCode; Out = (Get-Content $o, "$o.err" -Raw -ErrorAction SilentlyContinue) -join '' }
 			}

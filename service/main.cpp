@@ -8,9 +8,6 @@
 //   uvpn-service --console        run in the foreground (debugging)
 //   uvpn-service --install        driver, adapter, service (admin)
 //   uvpn-service --uninstall      undo --install (admin)
-//   uvpn-service --ctl CMD ...    talk to the running service:
-//       status | connect NAME | disconnect | log | add FILE [NAME] | remove NAME
-//       sign-in | cancel | sign-out | remove-device | connect (managed mode)
 //
 // It keeps profiles (uvpn configs) in %ProgramData%\uvpn\config
 // (profiles.cpp), serves the pipe protocol in common/proto.h (pipe.cpp),
@@ -23,9 +20,6 @@
 #include <objbase.h>
 
 #include <cstdio>
-#include <fstream>
-#include <functional>
-#include <sstream>
 #include <string>
 #include <thread>
 
@@ -36,9 +30,6 @@
 #include "control.h"
 #include "setup.h"
 #include "util.h"
-
-using proto::Msg;
-using util::narrow;
 
 namespace {
 
@@ -138,83 +129,6 @@ BOOL WINAPI console_ctrl(DWORD)
 	return TRUE;
 }
 
-// ---------------------------------------------------------------------
-// --ctl
-
-int ctl(int argc, wchar_t **argv)
-{
-	if (argc < 1) {
-		fprintf(stderr, "usage: uvpn-service --ctl status|connect [NAME]|disconnect|log|"
-				"add FILE [NAME]|remove NAME|cr-response TEXT|\n"
-				"  sign-in|cancel|sign-out|remove-device (managed mode; connect with\n"
-				"  no NAME is managed mode's)\n");
-		return 2;
-	}
-	std::string cmd = narrow(argv[0]);
-	Msg req;
-	req.set("cmd", cmd);
-	if ((cmd == "connect" || cmd == "remove") && argc >= 2) {
-		req.set("name", narrow(argv[1]));
-	} else if (cmd == "cr-response" && argc >= 2) {
-		req.set("text", narrow(argv[1]));
-	} else if (cmd == "log") {
-		req.set("since", "0");
-	} else if (cmd == "add" && argc >= 2) {
-		std::ifstream f(argv[1], std::ios::binary);
-		if (!f) {
-			fprintf(stderr, "uvpn-service: cannot read %ls\n", argv[1]);
-			return 1;
-		}
-		req.body.assign(std::istreambuf_iterator<char>(f), {});
-		std::wstring name = argc >= 3 ? argv[2] : argv[1];
-		if (argc < 3) {
-			name = name.substr(name.find_last_of(L"\\/") + 1);
-			name = name.substr(0, name.find_last_of(L'.'));
-		}
-		req.set("name", narrow(name));
-	} else if (cmd != "status" && cmd != "disconnect" && cmd != "hello" && cmd != "connect" &&
-		   cmd != "sign-in" && cmd != "cancel" && cmd != "sign-out" && cmd != "remove-device") {
-		return ctl(0, nullptr);
-	}
-
-	Msg r = util::call(req, 5000);
-	if (!r.ok()) {
-		fprintf(stderr, "uvpn-service: %s\n", r.get("error").c_str());
-		return 1;
-	}
-	if (cmd == "status") {
-		printf("state: %s", r.get("state").c_str());
-		if (!r.get("active").empty())
-			printf(" (%s)", r.get("active").c_str());
-		printf("\n");
-		if (!r.get("uptime").empty())
-			printf("uptime: %s\n", r.get("uptime").c_str());
-		if (!r.get("dns-block").empty())
-			printf("dns-block: %s\n", r.get("dns-block").c_str());
-		for (auto &p : r.all("profile"))
-			printf("profile: %s\n", p.c_str());
-		for (auto &p : r.all("peer"))
-			printf("peer: %s\n", p.c_str());
-		if (!r.get("auth").empty())
-			printf("auth: %s%s asks: %s\n", r.get("auth-name").c_str(),
-			       r.get("auth-peer").empty() ? ""
-							  : (" (peer " + r.get("auth-peer") + ")").c_str(),
-			       (r.get("auth-url") + r.get("auth-challenge")).c_str());
-		// managed mode's (GUI-CONTRACT.md), as they come
-		for (auto &f : r.fields)
-			if (f.first == "managed" || f.first.rfind("account", 0) == 0 ||
-			    f.first.rfind("tunnel-", 0) == 0)
-				printf("%s: %s\n", f.first.c_str(), f.second.c_str());
-	} else if (cmd == "log") {
-		fwrite(r.body.data(), 1, r.body.size(), stdout);
-	} else if (cmd == "hello") {
-		printf("protocol version %s\n", r.get("version").c_str());
-	}
-	if (!r.get("warning").empty())
-		fprintf(stderr, "warning: %s\n", r.get("warning").c_str());
-	return 0;
-}
-
 } // namespace
 
 int wmain(int argc, wchar_t **argv)
@@ -224,8 +138,6 @@ int wmain(int argc, wchar_t **argv)
 		return setup::install();
 	if (a == L"--uninstall")
 		return setup::uninstall();
-	if (a == L"--ctl")
-		return ctl(argc - 2, argv + 2);
 
 	g_quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (a == L"--console") {
@@ -234,8 +146,7 @@ int wmain(int argc, wchar_t **argv)
 		return 0;
 	}
 	if (!a.empty()) {
-		fprintf(stderr, "usage: uvpn-service [--console | --install | --uninstall | "
-				"--ctl CMD ...]\n");
+		fprintf(stderr, "usage: uvpn-service [--console | --install | --uninstall]\n");
 		return 2;
 	}
 	SERVICE_TABLE_ENTRYW table[] = {{(LPWSTR)setup::SERVICE_NAME, service_main},

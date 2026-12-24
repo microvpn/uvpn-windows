@@ -114,6 +114,17 @@ executable('uvpn-service',
                          cpp.find_library('wbemuuid'), netset_dep, phost_dep],
   install             : true)
 
+# The command line: a client of the service, as the GUI is
+executable('uvpn-ctl',
+  'ctl/main.cpp',
+  winmod.compile_resources('ctl/uvpn-ctl.rc',
+    include_directories : rc_inc,
+    depend_files        : files('common/version.rc')),
+  include_directories : common_inc,
+  cpp_args            : win_args,
+  dependencies        : [cpp.find_library('advapi32')],
+  install             : true)
+
 # The service's unit tests: Helper (with test/fake_netcfg.c linked in place
 # of netcfg.c), profiles, the message format, the network watcher and the
 # disk encryption read

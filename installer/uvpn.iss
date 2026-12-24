@@ -73,6 +73,7 @@ Name: autostart; Description: "Start {#FlavourProduct} when signing in"
 
 [Files]
 Source: "{#BuildDir}\uvpn-service.exe";          DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BuildDir}\uvpn-ctl.exe";              DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\gui\uvpn-gui.exe";          DestDir: "{app}"; Flags: ignoreversion
 Source: "{#BuildDir}\subprojects\uvpn\uvpn.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; the driver build for this Windows (driver/README.md)
@@ -110,6 +111,8 @@ Filename: "{app}\uvpn-gui.exe"; Description: "Start {#FlavourProduct}"; \
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/f /im uvpn-gui.exe"; \
   Flags: runhidden; RunOnceId: "StopGui"
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im uvpn-ctl.exe"; \
+  Flags: runhidden; RunOnceId: "StopCtl"
 Filename: "{app}\uvpn-service.exe"; Parameters: "--uninstall"; \
   Flags: runhidden waituntilterminated; RunOnceId: "Uninstall"
 
@@ -193,6 +196,9 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
+  // a script's, which would keep its file from being replaced
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im uvpn-ctl.exe', '', SW_HIDE,
+       ewWaitUntilTerminated, Code);
   // taskkill succeeds only if there was a GUI to close
   GuiWasRunning := Exec(ExpandConstant('{sys}\taskkill.exe'), '/f /im uvpn-gui.exe', '',
                         SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);

@@ -34,6 +34,7 @@ one of them, which has a belt of 58 routes and answers all DNS names"></p>
 | `subprojects/libdco` | libdco (submodule): the data channel, ovpn-dco-win backend |
 | `subprojects/uvpn` | uvpn (submodule): the VPN daemon, `uvpn.exe` |
 | `service/` | `uvpn-service.exe`: the Windows service, the only elevated part |
+| `ctl/` | `uvpn-ctl.exe`: the command line, runs as the user |
 | `gui/` | `uvpn-gui.exe`: tray app, runs as the user |
 | `common/` | the pipe protocol shared by the service and the GUI |
 | `installer/` | Inno Setup installer: copies the files, runs `uvpn-service --install` |
@@ -119,13 +120,15 @@ without elevation. A connection belongs to the user who made it: only they
 and those managers see its log and sign-in request, answer its challenge or
 disconnect it. Others see only its state.
 
-**Installer** (`installer/uvpn.iss`, Inno Setup). Copies the three
+**Installer** (`installer/uvpn.iss`, Inno Setup). Copies the four
 executables and the driver package, then runs `uvpn-service --install`,
 which installs the driver, creates one adapter of its own and registers and
 starts the service. Uninstall runs `uvpn-service --uninstall`, which removes
 that adapter, and the driver package only if no other ovpn-dco adapter is
-left. The service also takes `--ctl status|connect NAME|disconnect|log|add
-FILE|remove NAME` for scripting and testing.
+left.
+
+**Command line** (`ctl/`). `uvpn-ctl status|connect NAME|disconnect|log|add
+FILE|remove NAME`, for scripts: what the GUI does, with the same rights.
 
 ## Tested
 
