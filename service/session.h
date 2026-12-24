@@ -43,7 +43,7 @@ public:
 		}, this);
 		svclog_init(&log_, epoch_);
 		netwatch_init(&watch_, [](void *self) {
-			static_cast<Session *>(self)->network_changed();
+			SetEvent(static_cast<Session *>(self)->net_changed_);
 		}, this, NETWATCH_SETTLE_MS, NETWATCH_SETTLE_MAX_MS);
 	}
 
@@ -110,7 +110,7 @@ private:
 	void update_state_locked();
 	void send_locked(const std::string &msg);
 	void end_locked();
-	// netwatch: the servers' host routes follow the network
+	// the servers' host routes follow the network
 	void network_changed();
 
 	void channel(HANDLE chan, uint64_t epoch);
@@ -130,6 +130,7 @@ private:
 	peers peers_ = {};                // and the sign-in one waits for
 	ULONGLONG kill_at_ = 0; // when uvpn is killed if it still runs; 0: not
 	HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // that changed
+	HANDLE net_changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // netwatch's
 	// the watcher's: the Remote Desktop peers it saw last
 	plan_rdp_peer rdp_[PLAN_MAX_RDP];
 	int nrdp_ = 0;

@@ -197,6 +197,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	owner_ = sid;
 	uvpn_ = u;
 	kill_at_ = 0;
+	ResetEvent(net_changed_); // one from before is not this tunnel's
 	peers_clear(&peers_);
 	refused_ = 0;
 	say("uvpn-service: connecting " + profile);
@@ -354,8 +355,7 @@ void Session::send_locked(const std::string &msg)
 void Session::network_changed()
 {
 	std::lock_guard<std::mutex> l(mu_);
-	if (state_ != State::disconnected)
-		netcfg_network_changed(&net_); // logs what it moves
+	netcfg_network_changed(&net_); // logs what it moves
 }
 
 // The session is over: uvpn has exited.  Undo everything done for it.
@@ -480,11 +480,13 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 				next = std::min(next, kill_at_);
 		}
 		now = GetTickCount64();
-		HANDLE ev[] = {wake_, proc};
-		DWORD w = WaitForMultipleObjects(2, ev, FALSE,
+		HANDLE ev[] = {wake_, proc, net_changed_};
+		DWORD w = WaitForMultipleObjects(3, ev, FALSE,
 						 next > now ? (DWORD)(next - now) : 0);
 		if (w == WAIT_OBJECT_0 + 1)
 			break;
+		if (w == WAIT_OBJECT_0 + 2)
+			network_changed();
 	}
 
 	output_finish(&out_, 2000); // its last lines first
