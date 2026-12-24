@@ -314,6 +314,7 @@ void test_serve()
 	SetEvent(quit);
 	server.join();
 	CHECK(served);
+	CHECK(serve(quit, nullptr, nullptr)); // told to stop before it began
 }
 
 } // namespace
