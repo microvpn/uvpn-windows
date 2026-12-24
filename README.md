@@ -142,30 +142,31 @@ servers, uvpn ending and a misbehaving uvpn were tried again.
 Since 0.1.3 some rows also run in CI, on every push to main
 (`.github/workflows/e2e.yml`, `test/e2e`): the installer that commit builds,
 on a hosted Windows Server 2025 runner, against OpenVPN 2.7 servers started
-for the run on AWS.  For 0.2.0 those are the rows marked with it, but
-"Managed mode on Remote Desktop" and "One flavour at a time", which were
-tried by hand on the Windows 10 VM.
+for the run on AWS.  For 0.2.1 those are the rows marked with it, but "The
+data folder made by someone else", which was tried by hand on the Windows 10
+VM, as were the rows marked 0.2.0.
 
 | What | How | Last |
 | --- | --- | --- |
 | Full tunnel | `redirect-gateway`, IPv4 and IPv6 inside the tunnel; all traffic leaves through the server, the server itself is reached outside the tunnel | 0.1.2 |
 | IPv6 transport | connecting to the server over IPv6, full tunnel on top | 0.1.2 |
-| Two servers at once, split DNS | one profile with two `<pull>` servers, each pushing its own DNS server for its own domain: `resource.serverA.vpn` and `resource.serverB.vpn` resolve and load, each through its server | 0.2.0 |
-| Split DNS through two servers, everything else through a third | one profile, three `<pull>` servers: A and B push their own DNS, C pushes `redirect-gateway`; the internet sees C, A's and B's names still resolve and load through A and B, and every server stays outside the tunnel, whether it connected before or after C's redirect | 0.2.0 |
-| No DNS outside a full tunnel | the same three servers, C also pushing DNS for all names: a DNS query an application sends from its own socket to the runner's DNS server gets no answer, over UDP or TCP, while names still resolve through the tunnel | 0.2.0 |
-| Split DNS leaves outside DNS alone | A and B alone: the runner's DNS server still answers queries sent outside the tunnel | 0.2.0 |
-| A pushed route that covers the server | the server stays reachable outside the tunnel | 0.2.0 |
-| Who may do what | a standard user connects, but cannot add or remove profiles | 0.2.0 |
-| uvpn ends | disconnect, or uvpn killed: addresses, routes, DNS rules and the DNS block are gone at once | 0.2.0 |
-| Cancel | disconnecting while still connecting, at once and while a server is connecting: over within 5 s, nothing left behind | 0.2.0 |
+| Two servers at once, split DNS | one profile with two `<pull>` servers, each pushing its own DNS server for its own domain: `resource.serverA.vpn` and `resource.serverB.vpn` resolve and load, each through its server | 0.2.1 |
+| Split DNS through two servers, everything else through a third | one profile, three `<pull>` servers: A and B push their own DNS, C pushes `redirect-gateway`; the internet sees C, A's and B's names still resolve and load through A and B, and every server stays outside the tunnel, whether it connected before or after C's redirect | 0.2.1 |
+| No DNS outside a full tunnel | the same three servers, C also pushing DNS for all names: a DNS query an application sends from its own socket to the runner's DNS server gets no answer, over UDP or TCP, while names still resolve through the tunnel | 0.2.1 |
+| Split DNS leaves outside DNS alone | A and B alone: the runner's DNS server still answers queries sent outside the tunnel | 0.2.1 |
+| A pushed route that covers the server | the server stays reachable outside the tunnel | 0.2.1 |
+| Who may do what | a standard user connects, but cannot add or remove profiles | 0.2.1 |
+| uvpn ends | disconnect, or uvpn killed: addresses, routes, DNS rules and the DNS block are gone at once | 0.2.1 |
+| Cancel | disconnecting while still connecting, at once and while a server is connecting: over within 5 s, nothing left behind | 0.2.1 |
+| Uninstall | the service, the adapter and the driver package are gone; installed again, it connects | 0.2.1 |
 | A misbehaving uvpn | it cannot start other processes; closing its output does not end the tunnel early | 0.1.2 |
 | The service crashes | Windows restarts it every time, and it removes what the crashed run left | 0.1.2 |
 | Data plane in userspace | udco on ovpn-dco-win 3.0.1's packet mode (the default; `PacketMode` = 0 in `HKLM\SOFTWARE\uvpn` for the driver's): over UDP and TCP, 1 and 4 iperf3 streams each way, against OpenVPN 2.7 with the kernel's ovpn on Ubuntu 26.04; Windows Server 2025 on AWS c6in.8xlarge. 4 streams, UDP: 5.9-6.3 Gbit/s up, 7.4 down (the driver: 7.2 / 7.4); TCP: 6.2-6.3 up, 4.7-6.3 down | 0.1.8 |
 | A server reached through another server's DNS | one profile, two servers over udco: one pushes DNS for all names, the other is cut off by a firewall rule and reconnects by name, its lookup answered through the first one's tunnel; that tunnel carries traffic throughout (0.1.8 lost about 11 s of it every minute and never reconnected) | 0.1.9 |
-| Managed mode | the mock provider registered as the provider: it starts for the console's user, signs in, connects its tunnel, disconnects and signs out, driven as the GUI drives it | 0.2.0 |
+| Managed mode | the mock provider registered as the provider: it starts for the console's user, signs in, connects its tunnel, disconnects and signs out, driven as the GUI drives it | 0.2.1 |
 | Managed mode on Remote Desktop | nobody at the console, the user signed in over Remote Desktop: the provider runs in that session, and keeps running after the window is closed without signing out; with nobody signed in the status says `managed=unavailable` | 0.2.0 |
 | One flavour at a time | setup of another product built on uvpn refuses while one is installed, and leaves it as it was | 0.2.0 |
-| The data folder made by someone else | a folder or junction at `%ProgramData%\uvpn` created by a user beforehand is moved aside, never used | 0.1.2 |
+| The data folder made by someone else | a folder or junction at `%ProgramData%\uvpn` created by a user beforehand is moved aside, never used | 0.2.1 |
 
 Profile checks, the helper's checks of uvpn's requests and the message
 format have unit tests (`meson test`), which CI runs.
