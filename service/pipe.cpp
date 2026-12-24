@@ -131,6 +131,9 @@ Msg press(struct provider *provider, const std::string &action, struct who who)
 
 Msg handle(const Msg &req, struct who who, struct control *control, struct provider *provider)
 {
+	for (auto &f : req.fields)
+		if (f.second.find('\0') != std::string::npos) // C would read less of it
+			return proto::error("a NUL in '" + f.first + "'");
 	std::string cmd = req.get("cmd");
 	if (cmd == "hello")
 		return proto::ok().set("version", std::to_string(proto::VERSION));
