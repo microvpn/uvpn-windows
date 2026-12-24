@@ -255,3 +255,24 @@ std::string check_profile(const std::string &text)
 		return "<" + inline_tag + "> is not closed";
 	return {};
 }
+
+void data_file(const wchar_t *name, wchar_t *path, size_t len)
+{
+	swprintf(path, len, L"%ls\\%ls", data_dir().c_str(), name);
+}
+
+bool profile_find(const char *name, wchar_t *path, size_t len)
+{
+	if (!valid_name(name))
+		return false;
+	std::wstring p = profile_path(name);
+	return p.size() < len && !wcscpy_s(path, len, p.c_str()) &&
+	       GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool profile_check(const char *text, size_t n, char *err, size_t errlen)
+{
+	std::string why = check_profile(std::string(text, n));
+	snprintf(err, errlen, "%s", why.c_str());
+	return why.empty();
+}

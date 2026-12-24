@@ -426,3 +426,9 @@ bool setup_adapter_device_path(wchar_t *path, size_t len)
 	wcscpy_s(path, len, p.c_str());
 	return true;
 }
+
+bool setup_adapter_guid(wchar_t *guid, size_t len)
+{
+	std::wstring g = setup::adapter_guid();
+	return !g.empty() && g.size() < len && !wcscpy_s(guid, len, g.c_str());
+}

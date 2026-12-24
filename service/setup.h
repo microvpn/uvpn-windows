@@ -21,6 +21,9 @@ extern "C" {
  * (exclusively: one handle at a time).  False if there is none. */
 bool setup_adapter_device_path(wchar_t *path, size_t len);
 
+/* setup::adapter_guid(); false if there is none */
+bool setup_adapter_guid(wchar_t *guid, size_t len);
+
 #ifdef __cplusplus
 }
 
