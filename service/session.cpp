@@ -66,7 +66,7 @@ Msg Session::status(const Caller &c)
 	m.set("state", name(state_)).set("active", active_);
 	if (state_ == State::connected && connected_at_)
 		m.set("uptime", std::to_string((now - connected_at_) / 1000));
-	if (net_.dns_block)
+	if (dns_block_)
 		m.set("dns-block", "1");
 	const signin &a = peers_.signin;
 	if (may_locked(c) && peers_signin_pending(&peers_, now)) {
@@ -113,10 +113,7 @@ Msg Session::connect(const std::string &profile, const Caller &c)
 	if (!valid_name(profile) ||
 	    GetFileAttributesW(profile_path(profile).c_str()) == INVALID_FILE_ATTRIBUTES)
 		return proto::error("no profile '" + profile + "'");
-	Msg r = start_locked(profile, profile_path(profile), c.sid);
-	if (r.ok())
-		managed_ = false;
-	return r;
+	return start_locked(profile, profile_path(profile), c.sid, false);
 }
 
 Msg Session::connect_managed(const std::string &text, const std::string &sid)
@@ -142,10 +139,8 @@ Msg Session::connect_managed(const std::string &text, const std::string &sid)
 	if (!ok)
 		return proto::error("cannot store the profile: " + util::win_error(e));
 	// a label no profile can have (valid_name())
-	Msg r = start_locked("(managed)", path, sid);
-	if (r.ok())
-		managed_ = true;
-	else
+	Msg r = start_locked("(managed)", path, sid, true);
+	if (!r.ok())
 		DeleteFileW(path.c_str()); // its keys: not kept for nothing
 	return r;
 }
@@ -158,7 +153,7 @@ Session::Tunnel Session::tunnel()
 }
 
 Msg Session::start_locked(const std::string &profile, const std::wstring &path,
-			  const std::string &sid)
+			  const std::string &sid, bool managed)
 {
 	// how long each step takes, for the log: a slow connect is one of them
 	ULONGLONG t0 = GetTickCount64();
@@ -184,8 +179,11 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	state_ = State::connecting;
 	active_ = profile;
 	owner_ = sid;
+	managed_ = managed;
 	uvpn_ = u;
 	kill_at_ = 0;
+	stop_ = Stop::no;
+	answered_ = false;
 	ResetEvent(net_changed_); // one from before is not this tunnel's
 	peers_clear(&peers_);
 	say("uvpn-service: connecting " + profile);
@@ -197,7 +195,7 @@ Msg Session::start_locked(const std::string &profile, const std::wstring &path,
 	if (!output_start(&out_, u.out, &log_))
 		say("uvpn-service: cannot read uvpn's output: " + util::win_error(GetLastError()));
 	uvpn_.out = nullptr; // closed there
-	std::thread(&Session::watcher, this, uvpn_.proc, epoch_).detach();
+	std::thread(&Session::watcher, this).detach();
 	return proto::ok();
 }
 
@@ -218,7 +216,7 @@ Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopp
 	if (stopped)
 		*stopped = Tunnel{};
 	std::lock_guard<std::mutex> l(mu_);
-	if (state_ == State::disconnected || !uvpn_.proc)
+	if (state_ == State::disconnected)
 		return proto::ok();
 	if (managed_sid && !(managed_ && owner_ == *managed_sid))
 		return proto::ok(); // not that tunnel: left alone
@@ -226,20 +224,16 @@ Msg Session::stop(const Caller &c, const std::string *managed_sid, Tunnel *stopp
 		return proto::error(NOT_OWNER);
 	if (stopped)
 		*stopped = {name(state_), managed_, owner_, epoch_};
-	if (state_ == State::connecting && !peers_any_up(&peers_)) {
-		// a cancel: no server is up to say goodbye to, and uvpn
-		// may not even be listening yet.  The watcher sees it end
-		// and undoes the network, as for any exit.
-		state_ = State::disconnecting;
-		say("uvpn-service: cancelling");
-		TerminateJobObject(uvpn_.job, 1);
-	} else if (state_ != State::disconnecting) {
-		state_ = State::disconnecting;
-		say("uvpn-service: disconnecting");
-		send_locked("ev=shutdown\nreason=user\n");
-		kill_after(STOP_WAIT_MS);
-		SetEvent(wake_);
-	}
+	if (state_ == State::disconnecting)
+		return proto::ok();
+	// a cancel: no server is up to say goodbye to, and uvpn may not even be
+	// listening yet
+	bool cancel = !peers_any_up(&peers_);
+	say(cancel ? "uvpn-service: cancelling" : "uvpn-service: disconnecting");
+	state_ = State::disconnecting;
+	stop_ = cancel ? Stop::kill : Stop::ask;
+	stop_asked_ = GetTickCount64();
+	SetEvent(wake_);
 	return proto::ok();
 }
 
@@ -248,13 +242,15 @@ Msg Session::cr_response(const std::string &text, const Caller &c)
 	std::lock_guard<std::mutex> l(mu_);
 	if (!may_locked(c))
 		return proto::error(NOT_OWNER);
-	if (!uvpn_.chan || !peers_.signin.challenge[0] ||
+	if (!peers_.signin.challenge[0] ||
 	    !peers_signin_pending(&peers_, GetTickCount64()))
 		return proto::error("no challenge to answer");
 	if (text.size() > 511 || text.find_first_of("\r\n", 0) != std::string::npos ||
 	    text.find('\0') != std::string::npos)
 		return proto::error("the answer must be one line of at most 511 bytes");
-	send_locked("ev=cr-response\ntext=" + text + "\n");
+	answer_ = text;
+	answered_ = true;
+	SetEvent(wake_);
 	peers_signin_done(&peers_);
 	say(std::string("uvpn-service: answered the challenge for ") + peers_.signin.name);
 	return proto::ok();
@@ -298,8 +294,9 @@ void Session::provider_line(const std::string &line, const std::string &sid)
 }
 
 // uvpn's notices
-void Session::notice_locked(const struct msg &m)
+void Session::notice(const struct msg &m)
 {
+	std::lock_guard<std::mutex> l(mu_);
 	char line[PEERS_LOG];
 	peers_notice(&peers_, &m, GetTickCount64(), line);
 	if (line[0])
@@ -318,10 +315,9 @@ void Session::update_state_locked()
 	state_ = up ? State::connected : State::connecting;
 }
 
-// Send a message to uvpn over the channel.  Called with mu_ held, so
-// replies and the shutdown event never interleave.  A uvpn that does not
-// take it in time (and so would hold up the service) is killed.
-void Session::send_locked(const std::string &msg)
+// Send a message to uvpn over the channel.  A uvpn that does not take it in
+// time (and so would hold up its tunnel's end) is killed.
+void Session::send(const std::string &msg)
 {
 	if (uvpn_.chan &&
 	    !channel_write(uvpn_.chan, msg.data(), (DWORD)msg.size(), CHAN_SEND_MS)) {
@@ -341,42 +337,50 @@ void Session::send_locked(const std::string &msg)
 // which the tunnel would carry its own packets, is ours to fix.
 void Session::network_changed()
 {
-	std::lock_guard<std::mutex> l(mu_);
 	netcfg_network_changed(&net_); // logs what it moves
 }
 
-// The session is over: uvpn has exited.  Undo everything done for it.
-void Session::end_locked()
+// What uvpn wants in force has changed, from @t0 on.  netcfg logs each
+// change; a slow one is worth a line of its own: uvpn waits only so long for
+// the answer (10 s)
+void Session::net_set_done(ULONGLONG t0)
 {
-	TerminateJobObject(uvpn_.job, 1); // nothing of it is left
-	CloseHandle(uvpn_.job);
-	CloseHandle(uvpn_.proc);
-	if (uvpn_.chan)
-		channel_close(uvpn_.chan, &read_);
-	uvpn_ = {};
-	netcfg_end(&net_);
-	peers_clear(&peers_);
-	state_ = State::disconnected;
-	active_.clear();
-	// a provider's profile holds its keys: gone with its tunnel
-	if (managed_)
-		DeleteFileW(managed_conf().c_str());
-	managed_ = false;
-	svclog_end(&log_);
-}
-
-// netcfg logs each change; a slow net-set is worth a line of its own:
-// uvpn waits only so long for the answer (10 s)
-void Session::log_slow_locked(uint64_t ms)
-{
+	ULONGLONG ms = GetTickCount64() - t0;
 	if (ms >= 1000)
 		say("uvpn-service: network settings took " + std::to_string(ms) + " ms");
+	std::lock_guard<std::mutex> l(mu_);
+	dns_block_ = net_.dns_block; // for the status
 }
 
-// uvpn has @ms to exit, or less if it had less already
-void Session::kill_after(DWORD ms)
+// What disconnect() and cr_response() left for the watcher to do
+void Session::take_requests()
 {
-	ULONGLONG at = GetTickCount64() + ms;
+	Stop stop;
+	std::string answer;
+	bool answered;
+	{
+		std::lock_guard<std::mutex> l(mu_);
+		stop = stop_;
+		stop_ = Stop::no;
+		answer.swap(answer_);
+		answered = answered_;
+		answered_ = false;
+	}
+	if (stop != Stop::no)
+		stop_taken_ = true;
+	if (stop == Stop::kill)
+		TerminateJobObject(uvpn_.job, 1);
+	if (stop == Stop::ask) {
+		send("ev=shutdown\nreason=user\n");
+		kill_by(stop_asked_ + STOP_WAIT_MS);
+	}
+	if (answered)
+		send("ev=cr-response\ntext=" + answer + "\n");
+}
+
+// uvpn has until @at to exit, or less if it had less already
+void Session::kill_by(ULONGLONG at)
+{
 	kill_at_ = kill_at_ ? std::min(kill_at_, at) : at;
 }
 
@@ -396,19 +400,15 @@ void Session::serve()
 		channel_closed(GetLastError());
 		return;
 	}
-	{
-		std::lock_guard<std::mutex> l(mu_);
-		ULONGLONG t0 = GetTickCount64();
-		const char *refused =
-			helper_handle(helper_.get(), request_.data(), n, out, sizeof(out));
-		if (!strcmp(helper_->op, "net-set"))
-			log_slow_locked(GetTickCount64() - t0);
-		if (refused && ++refused_ <= MAX_REFUSALS_LOGGED)
-			say(std::string("uvpn-service: refused ") + helper_->op + ": " +
-			    std::string(refused).substr(0, 200) +
-			    (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)" : ""));
-		send_locked(out);
-	}
+	ULONGLONG t0 = GetTickCount64();
+	const char *refused = helper_handle(helper_.get(), request_.data(), n, out, sizeof(out));
+	if (!strcmp(helper_->op, "net-set"))
+		net_set_done(t0);
+	if (refused && ++refused_ <= MAX_REFUSALS_LOGGED)
+		say(std::string("uvpn-service: refused ") + helper_->op + ": " +
+		    std::string(refused).substr(0, 200) +
+		    (refused_ == MAX_REFUSALS_LOGGED ? " (more refusals not logged)" : ""));
+	send(out);
 	read_next();
 }
 
@@ -416,15 +416,14 @@ void Session::serve()
 // has a moment to exit
 void Session::channel_closed(DWORD e)
 {
-	std::lock_guard<std::mutex> l(mu_);
 	if (e == ERROR_MORE_DATA)
 		say("uvpn-service: message from uvpn too large");
 	channel_close(uvpn_.chan, nullptr);
 	uvpn_.chan = nullptr;
 	ULONGLONG t0 = GetTickCount64();
 	helper_clear(helper_.get());
-	log_slow_locked(GetTickCount64() - t0);
-	kill_after(CLOSED_WAIT_MS);
+	net_set_done(t0);
+	kill_by(GetTickCount64() + CLOSED_WAIT_MS);
 }
 
 // The Remote Desktop connections' peers stay outside the tunnel (rdp.h)
@@ -436,7 +435,6 @@ void Session::look_at_rdp()
 		return;
 	memcpy(rdp_, now, sizeof(rdp_));
 	nrdp_ = n;
-	std::lock_guard<std::mutex> l(mu_);
 	netcfg_set_rdp(&net_, now, n);
 }
 
@@ -444,13 +442,14 @@ void Session::look_at_rdp()
 // may close and run on), nor its channel.  uvpn_ stays as it is until
 // then: nothing replaces it before state_ is disconnected, which only
 // end_locked() sets.
-void Session::watcher(HANDLE proc, uint64_t epoch)
+void Session::watcher()
 {
 	ULONGLONG rdp_at = GetTickCount64() + RDP_EVERY_MS;
 	nrdp_ = 0;
 	refused_ = 0;
+	stop_taken_ = false;
 	helper_init(helper_.get(), &net_, [](void *self, const struct msg *m) {
-		static_cast<Session *>(self)->notice_locked(*m);
+		static_cast<Session *>(self)->notice(*m);
 	}, this);
 	read_next();
 	for (;;) {
@@ -460,21 +459,20 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 			look_at_rdp();
 			next = rdp_at = GetTickCount64() + RDP_EVERY_MS;
 		}
-		{
-			std::lock_guard<std::mutex> l(mu_);
-			if (kill_at_ && now >= kill_at_) {
-				TerminateJobObject(uvpn_.job, 1);
-				kill_at_ = 0;
-			}
-			if (kill_at_)
-				next = std::min(next, kill_at_);
+		if (kill_at_ && now >= kill_at_) {
+			TerminateJobObject(uvpn_.job, 1);
+			kill_at_ = 0;
 		}
+		if (kill_at_)
+			next = std::min(next, kill_at_);
 		now = GetTickCount64();
 		// the first that is set wins: uvpn's requests come last, or a
 		// uvpn that never stops asking would hold up the rest
-		HANDLE ev[] = {wake_, proc, net_changed_, read_.hEvent};
+		HANDLE ev[] = {wake_, uvpn_.proc, net_changed_, read_.hEvent};
 		DWORD w = WaitForMultipleObjects(uvpn_.chan ? 4 : 3, ev, FALSE,
 						 next > now ? (DWORD)(next - now) : 0);
+		if (w == WAIT_OBJECT_0)
+			take_requests();
 		if (w == WAIT_OBJECT_0 + 1)
 			break;
 		if (w == WAIT_OBJECT_0 + 2)
@@ -483,30 +481,57 @@ void Session::watcher(HANDLE proc, uint64_t epoch)
 			serve();
 	}
 
+	end();
+}
+
+// Why uvpn, which exited with @code, ended by itself
+std::string Session::why_it_ended(DWORD code)
+{
+	// a problem it named; else, if it ended before it had a peer to
+	// report, what it said last (a profile it refused, a key that
+	// does not load: uvpn_refusal())
+	std::string why, last;
+	for (const char *line : out_.last)
+		if (line[0])
+			last += std::string(line) + "\n";
+	if (out_.problem[0])
+		why = uvpn_refusal(out_.problem);
+	else if (code && !peers_.n && !last.empty())
+		why = uvpn_refusal(last);
+	return why.empty() ? "uvpn stopped unexpectedly (exit code " + std::to_string(code) +
+				     "). See Show log."
+			   : why + " (uvpn stopped). See Show log.";
+}
+
+// uvpn has exited: undo everything done for it, and only then say so.  A
+// provider starts its next tunnel as soon as it sees this one disconnected.
+void Session::end()
+{
 	output_finish(&out_, 2000); // its last lines first
-	std::lock_guard<std::mutex> l(mu_);
-	if (epoch_ != epoch)
-		return;
 	DWORD code = 0;
 	GetExitCodeProcess(uvpn_.proc, &code);
 	say("uvpn-service: uvpn exited with code " + std::to_string(code));
-	// not asked to stop: it ended by itself
-	if (state_ != State::disconnecting) {
-		died_ = epoch;
-		// a problem it named; else, if it ended before it had a peer to
-		// report, what it said last (a profile it refused, a key that
-		// does not load: uvpn_refusal())
-		std::string why, last;
-		for (const char *line : out_.last)
-			if (line[0])
-				last += std::string(line) + "\n";
-		if (out_.problem[0])
-			why = uvpn_refusal(out_.problem);
-		else if (code && !peers_.n && !last.empty())
-			why = uvpn_refusal(last);
-		died_why_ = why.empty() ? "uvpn stopped unexpectedly (exit code " +
-						  std::to_string(code) + "). See Show log."
-					: why + " (uvpn stopped). See Show log.";
+	std::string why = why_it_ended(code);
+
+	TerminateJobObject(uvpn_.job, 1); // nothing of it is left
+	CloseHandle(uvpn_.job);
+	CloseHandle(uvpn_.proc);
+	if (uvpn_.chan)
+		channel_close(uvpn_.chan, &read_);
+	uvpn_ = {};
+	netcfg_end(&net_);
+	if (managed_) // a provider's profile holds its keys: gone with its tunnel
+		DeleteFileW(managed_conf().c_str());
+
+	std::lock_guard<std::mutex> l(mu_);
+	if (!stop_taken_) {
+		died_ = epoch_;
+		died_why_ = why;
 	}
-	end_locked();
+	svclog_end(&log_);
+	peers_clear(&peers_);
+	dns_block_ = false;
+	active_.clear();
+	managed_ = false;
+	state_ = State::disconnected;
 }

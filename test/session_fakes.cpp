@@ -21,7 +21,7 @@
 
 std::atomic<int> fake_begun, fake_ended;
 std::atomic<bool> fake_applying;
-std::atomic<DWORD> fake_apply_ms;
+std::atomic<DWORD> fake_apply_ms, fake_end_ms;
 
 // ---------------------------------------------------------------------
 // netcfg.h
@@ -59,6 +59,7 @@ void netcfg_end(struct netcfg *n)
 {
 	n->active = false;
 	fake_ended++;
+	Sleep(fake_end_ms);
 }
 
 void netcfg_ifinfo(const struct netcfg *, char *name, size_t len, unsigned long *index,
