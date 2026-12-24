@@ -104,6 +104,11 @@ int session_child(HANDLE channel, const char *scenario)
 		for (;;) /* until its replies fill the channel */
 			send_msg("op=hello\nid=3\nversion=3\n");
 	}
+	if (!strcmp(scenario, "floods")) {
+		peer_up();
+		for (;;) /* and never looks for the stop */
+			request("op=hello\nid=3\nversion=3\n");
+	}
 	if (!strcmp(scenario, "net-set")) {
 		char reply[4096];
 

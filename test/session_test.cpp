@@ -124,6 +124,20 @@ void test_ignores_stop()
 	CHECK(session.tunnel().died == 0);
 }
 
+// It asks without end: a stop and its deadline are not held up
+void test_floods()
+{
+	connect("floods");
+	CHECK(wait_state("connected", 5000) >= 0);
+	Sleep(300);
+	ULONGLONG t0 = GetTickCount64();
+	CHECK(session.disconnect(USER).ok());
+	CHECK(GetTickCount64() - t0 < 1000);
+	int took = wait_state("disconnected", 20000);
+	CHECK(took >= 14000 && took <= 18000);
+	check_ended();
+}
+
 // Without its channel uvpn has 3 s to exit, then it is killed
 void test_closes_channel()
 {
@@ -133,6 +147,17 @@ void test_closes_channel()
 	check_ended();
 	CHECK(session.tunnel().died != 0); // by itself
 	CHECK(died_unexpectedly());
+}
+
+// Asked to stop meanwhile, it has no longer
+void test_stop_without_channel()
+{
+	connect("closes-channel");
+	Sleep(500);
+	CHECK(session.disconnect(USER).ok());
+	int took = wait_state("disconnected", 20000);
+	CHECK(took >= 0 && took <= 6000);
+	check_ended();
 }
 
 // Its replies fill the channel: killed, not waited for
@@ -247,7 +272,9 @@ const struct {
 	{"disconnect", test_disconnect},
 	{"cancel", test_cancel},
 	{"ignores-stop", test_ignores_stop},
+	{"floods", test_floods},
 	{"closes-channel", test_closes_channel},
+	{"stop-without-channel", test_stop_without_channel},
 	{"never-reads", test_never_reads},
 	{"slow-net-set", test_slow_net_set},
 	{"cancel-in-net-set", test_cancel_in_net_set},
