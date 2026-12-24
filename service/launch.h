@@ -26,7 +26,7 @@
 extern "C" {
 #endif
 
-/* A uvpn, started for one session */
+/* A uvpn, started for one tunnel */
 struct uvpn_proc {
 	HANDLE proc;   /* the process */
 	HANDLE thread; /* its first thread, until launch_resume() */

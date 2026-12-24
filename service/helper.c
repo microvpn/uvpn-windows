@@ -129,7 +129,7 @@ static bool hello(struct helper *h, struct msg_fail *f, char *out, size_t len)
 /* The complete settings uvpn wants in force, one record a line: checked
  * as a whole, then made so.  A failed add stops it: what went in stays,
  * nothing is removed, so the tunnel has too much rather than too little,
- * and uvpn ends the session whose settings failed and sends the set again */
+ * and uvpn ends the tunnel whose settings failed and sends the set again */
 static bool net_set(struct helper *h, struct msg_fail *f, char *out, size_t len)
 {
 	const struct msg *m = &h->req;

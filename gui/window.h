@@ -121,7 +121,7 @@ private:
 	} resize_;
 	static constexpr uint64_t RESIZE_MS = 200, FADE_MS = 300;
 	// the traffic tiles: rates rolling to the measured ones, which fade in;
-	// the tiles and the graph fade in when the session connects
+	// the tiles and the graph fade in when the tunnel connects
 	motion::Tween rx_, tx_;
 	uint64_t rated_at_ = 0, connected_at_ = 0;
 	bool was_up_ = false;

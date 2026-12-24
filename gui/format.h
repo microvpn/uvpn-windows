@@ -37,7 +37,7 @@ std::string tag(const model::Peer &p);
 // The right side of a row that is not up: "connecting…", "retry in 7 s", …
 std::string state(const model::Peer &p);
 
-// What the session does for the whole system, in a line: "Full tunnel
+// What the tunnel does for the whole system, in a line: "Full tunnel
 // via serverC · DNS locked to the tunnel"; empty if nothing
 std::string banner(const model::Model &m);
 
