@@ -337,6 +337,37 @@ void test_connect_while_stopping()
 	CHECK(fake_begun == 0);
 }
 
+// A provider's tunnel: its profile is there while it lasts and gone with it,
+// also when the next one starts as soon as this one says disconnected
+void test_managed()
+{
+	const std::wstring conf = data_dir() + L"\\managed.conf";
+	auto stored = [&] { return GetFileAttributesW(conf.c_str()) != INVALID_FILE_ATTRIBUTES; };
+	for (int i = 1; i <= 10; i++) {
+		CHECK(session.connect_managed("polite", USER.sid).ok());
+		CHECK(stored());
+		CHECK(!session.connect_managed("polite", USER.sid).ok());
+		CHECK(wait_state("connected", 5000) >= 0);
+		CHECK(session.tunnel().managed);
+		CHECK(!control_disconnect_managed(session.s, OTHER.sid.c_str())); // not theirs
+		CHECK(state() == "connected");
+		CHECK(control_disconnect_managed(session.s, USER.sid.c_str()));
+		control_disconnect_managed(session.s, USER.sid.c_str()); // again: nothing more,
+									  // or it is gone already
+		while (state() != "disconnected") // no pause: the next one at once
+			;
+		CHECK(!stored() && fake_ended == i);
+		CHECK(session.tunnel().died == 0);
+	}
+	// a user's own tunnel is not the provider's to end
+	std::ofstream(profile_path("polite")) << "polite";
+	CHECK(session.connect("polite", USER).ok());
+	CHECK(!session.tunnel().managed);
+	CHECK(!control_disconnect_managed(session.s, USER.sid.c_str()));
+	CHECK(session.disconnect(USER).ok());
+	CHECK(wait_state("disconnected", 5000) >= 0);
+}
+
 // One after another, each as soon as the last is gone: none ends another
 void test_reconnect()
 {
@@ -371,6 +402,7 @@ const struct {
 	{"last-lines", test_last_lines},
 	{"refuses", test_refuses},
 	{"reconnect", test_reconnect},
+	{"managed", test_managed},
 	{"shutdown", test_shutdown},
 	{"connect-while-stopping", test_connect_while_stopping},
 };
