@@ -11,42 +11,28 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define SETUP_REG_KEY L"SOFTWARE\\uvpn" /* in HKLM */
-
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+#define SETUP_REG_KEY L"SOFTWARE\\uvpn" /* in HKLM */
+#define SERVICE_NAME  L"uvpn"
+
+/* --install and --uninstall: 0, or an exit code, with what went wrong printed
+ * to stderr */
+int setup_install(void);
+int setup_uninstall(void);
 
 /* The path of our adapter's ovpn-dco device interface, which libdco opens
  * (exclusively: one handle at a time).  False if there is none. */
 bool setup_adapter_device_path(wchar_t *path, size_t len);
 
-/* setup::adapter_guid(); false if there is none */
+/* The NetCfgInstanceId ({GUID}) of the adapter --install created, which uvpn
+ * takes as --dev; false if there is none */
 bool setup_adapter_guid(wchar_t *guid, size_t len);
 
 #ifdef __cplusplus
 }
-
-#include <string>
-
-namespace setup {
-
-constexpr wchar_t SERVICE_NAME[] = L"uvpn";
-constexpr wchar_t REG_KEY[] = SETUP_REG_KEY;
-
-// --install / --uninstall: 0 on success, else an exit code, with what went
-// wrong printed to stderr.
-int install();
-int uninstall();
-
-// The NetCfgInstanceId ({GUID}) of the adapter --install created, which
-// uvpn takes as --dev; empty if there is none.
-std::wstring adapter_guid();
-
-// setup_adapter_device_path(); empty if there is none
-std::wstring adapter_device_path();
-
-} // namespace setup
 #endif
 
 #endif /* UVPN_SETUP_H */

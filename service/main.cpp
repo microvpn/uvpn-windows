@@ -113,7 +113,7 @@ bool run()
 
 void WINAPI service_main(DWORD, LPWSTR *)
 {
-	g_status_h = RegisterServiceCtrlHandlerExW(setup::SERVICE_NAME, on_control, nullptr);
+	g_status_h = RegisterServiceCtrlHandlerExW(SERVICE_NAME, on_control, nullptr);
 	if (!g_status_h)
 		return;
 	report(SERVICE_START_PENDING, 5000);
@@ -135,9 +135,9 @@ int wmain(int argc, wchar_t **argv)
 {
 	std::wstring a = argc > 1 ? argv[1] : L"";
 	if (a == L"--install")
-		return setup::install();
+		return setup_install();
 	if (a == L"--uninstall")
-		return setup::uninstall();
+		return setup_uninstall();
 
 	g_quit = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	if (a == L"--console") {
@@ -149,7 +149,7 @@ int wmain(int argc, wchar_t **argv)
 		fprintf(stderr, "usage: uvpn-service [--console | --install | --uninstall]\n");
 		return 2;
 	}
-	SERVICE_TABLE_ENTRYW table[] = {{(LPWSTR)setup::SERVICE_NAME, service_main},
+	SERVICE_TABLE_ENTRYW table[] = {{(LPWSTR)SERVICE_NAME, service_main},
 					{nullptr, nullptr}};
 	if (!StartServiceCtrlDispatcherW(table)) {
 		fprintf(stderr, "uvpn-service: not started by the service manager; "
