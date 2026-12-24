@@ -631,36 +631,39 @@ void test_disk()
 // Whose session the provider runs in (seat.h)
 void test_pick()
 {
-	auto id = [](const Seat *s) { return s ? (int)s->id : -1; };
+	auto id = [](std::vector<struct seat> v, DWORD console, DWORD keep, const char *sid) {
+		const struct seat *s = seat_pick(v.data(), (int)v.size(), console, keep, sid);
+		return s ? (int)s->id : -1;
+	};
 	// console 1 (alice), remote 2 (bob, signed in earlier), remote 3 (carol)
-	Seat alice{1, "A", true, 300}, bob{2, "B", true, 100}, carol{3, "C", true, 200};
+	struct seat alice{1, "A", true, 300}, bob{2, "B", true, 100}, carol{3, "C", true, 200};
 	const DWORD CON = 1, NONE = 0xFFFFFFFF;
 
 	// nobody yet: the console's user, else the earliest active
-	CHECK(id(pick({}, CON, 0, "")) == -1);
-	CHECK(id(pick({alice, bob, carol}, CON, 0, "")) == 1);
-	CHECK(id(pick({bob, carol}, CON, 0, "")) == 2);     // nobody at the console
-	CHECK(id(pick({carol, bob}, NONE, 0, "")) == 2);    // no console at all
+	CHECK(id({}, CON, 0, "") == -1);
+	CHECK(id({alice, bob, carol}, CON, 0, "") == 1);
+	CHECK(id({bob, carol}, CON, 0, "") == 2);     // nobody at the console
+	CHECK(id({carol, bob}, NONE, 0, "") == 2);    // no console at all
 	// a remote user alone: theirs (a Cloud PC; the console at the lock screen)
-	CHECK(id(pick({carol}, CON, 0, "")) == 3);
+	CHECK(id({carol}, CON, 0, "") == 3);
 
 	// whoever has it keeps it while active, even with the console's user there
-	CHECK(id(pick({alice, bob, carol}, CON, 3, "C")) == 3);
+	CHECK(id({alice, bob, carol}, CON, 3, "C") == 3);
 	// a session id is not a person: another user in session 3 is not carol
-	Seat dave{3, "D", true, 400};
-	CHECK(id(pick({alice, dave}, CON, 3, "C")) == 1);
+	struct seat dave{3, "D", true, 400};
+	CHECK(id({alice, dave}, CON, 3, "C") == 1);
 
 	// disconnected (RDP closed): kept while nobody else is active ...
-	Seat carol_away = carol;
+	struct seat carol_away = carol;
 	carol_away.active = false;
-	CHECK(id(pick({carol_away}, CON, 3, "C")) == 3);
+	CHECK(id({carol_away}, CON, 3, "C") == 3);
 	// ... and lost to someone active, the console's user first
-	CHECK(id(pick({carol_away, bob}, CON, 3, "C")) == 2);
-	CHECK(id(pick({carol_away, bob, alice}, CON, 3, "C")) == 1);
+	CHECK(id({carol_away, bob}, CON, 3, "C") == 2);
+	CHECK(id({carol_away, bob, alice}, CON, 3, "C") == 1);
 	// a disconnected session is never picked anew
-	CHECK(id(pick({carol_away}, CON, 0, "")) == -1);
+	CHECK(id({carol_away}, CON, 0, "") == -1);
 	// signed out: gone from the list, so it goes
-	CHECK(id(pick({bob}, CON, 3, "C")) == 2);
+	CHECK(id({bob}, CON, 3, "C") == 2);
 }
 
 // The Remote Desktop connections' peers (rdp.h)

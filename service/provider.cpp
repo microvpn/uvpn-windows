@@ -148,13 +148,16 @@ void Providers::follow_users()
 	}
 	// could not look: nothing changes on that account, for 5 s at most
 	// (then it was a session's logoff that hangs, and it is let go)
-	std::vector<Seat> all;
-	if (!seats(&all, keep) && ++unread_ < 10)
+	struct seat *all;
+	int n;
+	bool read = seat_list(&all, &n, keep);
+	const struct seat *s = seat_pick(all, n, WTSGetActiveConsoleSessionId(), keep, keep_sid.c_str());
+	DWORD id = s ? s->id : 0;
+	std::string sid = s ? s->sid : "";
+	free(all);
+	if (!read && ++unread_ < 10)
 		return;
 	unread_ = 0;
-	const Seat *s = pick(all, WTSGetActiveConsoleSessionId(), keep, keep_sid);
-	DWORD id = s ? s->id : 0;
-	std::string sid = s ? s->sid : std::string();
 	P old;
 	{
 		std::lock_guard<std::mutex> l(mu_);
