@@ -21,6 +21,7 @@ namespace {
 
 constexpr DWORD PROVIDER_MAX = 1024 * 1024 + 4096; // a message: a profile, and its keys
 constexpr DWORD SEND_MS = 2000;
+constexpr DWORD TICK_MS = 500;
 constexpr size_t EVENTS_MAX = 32; // waiting for the watcher
 constexpr DWORD SHUTDOWN_MS = 5000;  // to exit, after ev=shutdown
 constexpr uint64_t BACKOFF_MAX = 60000;
@@ -80,6 +81,13 @@ Providers::Provider::Provider()
 {
 	ph_init(&host);
 	host.reads |= PH_READS_DISK; // disk.h
+	read.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	request.resize(PROVIDER_MAX);
+}
+
+Providers::Provider::~Provider()
+{
+	CloseHandle(read.hEvent);
 }
 
 // ---------------------------------------------------------------------
@@ -91,7 +99,7 @@ void Providers::start()
 	if (!provider_program(program))
 		return; // vanilla: nothing to start, nothing to watch
 	program_ = program;
-	quit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	quit_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 	wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // set: there are events to send
 	change_ = CreateEventW(nullptr, FALSE, TRUE, nullptr); // set: look at the sessions now
 	watcher_ = std::thread(&Providers::watch, this);
@@ -108,23 +116,16 @@ void Providers::shutdown()
 {
 	if (program_.empty())
 		return;
-	P p;
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		quitting_ = true;
-		p = current_;
-		current_ = nullptr;
-		if (p) {
-			p->stopping = true;
-			cancel_locked(p); // the tunnel first, now
-		}
+		if (current_)
+			cancel_locked(current_); // the tunnel first, now
 	}
 	SetEvent(quit_);
 	work_.notify_all();
 	watcher_.join();
 	worker_.join();
-	if (p)
-		stop(p);
 }
 
 // The provider's session (seat.h) has changed: the old one's provider
@@ -150,31 +151,29 @@ void Providers::follow_users()
 	if (!read && ++unread_ < 10)
 		return;
 	unread_ = 0;
-	P old;
+	P old, p;
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		bool same = current_ ? current_->session == id && current_->sid == sid : sid.empty();
 		if (quitting_ || same)
 			return;
 		old = current_;
-		current_ = nullptr;
-		if (old) {
-			old->stopping = true;
+		if (old)
 			cancel_locked(old);
-		}
 		if (!sid.empty()) {
-			current_ = std::make_shared<Provider>();
-			current_->session = id;
-			current_->sid = sid;
-			launch_locked(current_);
+			p = std::make_shared<Provider>();
+			p->session = id;
+			p->sid = sid;
 		}
+		current_ = p;
 	}
-	// it may take seconds to exit: not on the watcher
+	if (p)
+		launch(p); // first: the old one may not read what it is told
 	if (old)
-		std::thread(&Providers::stop, this, old).detach();
+		leave(old);
 }
 
-void Providers::launch_locked(const P &p)
+void Providers::launch(const P &p)
 {
 	uint64_t now = GetTickCount64();
 	struct provider_proc u;
@@ -193,59 +192,90 @@ void Providers::launch_locked(const P &p)
 	}
 	p->proc = u.proc;
 	p->job = u.job;
+	p->chan = u.chan;
+	p->deaf = false;
 	p->started_at = now;
-	ph_restarted(&p->host);
 	last_tunnel_.clear(); // a new process hears where the tunnel stands
-	p->events.clear();    // and nothing meant for the last one
-	// made under mu_: how long the GUI's status may have waited for it
-	note(p, "started " + util::narrow(program_) + ", process " +
-			std::to_string(u.pid) + ", in " +
-			std::to_string(GetTickCount64() - now) + " ms");
-	unsigned launch = ++p->launch;
 	{
-		std::lock_guard<std::mutex> w(p->write);
-		p->chan = u.chan;
-		p->chan_launch = launch;
-		p->deaf = false; // with its channel: a late timeout on the old one is not this one's
+		std::lock_guard<std::mutex> l(mu_);
+		ph_restarted(&p->host);
 	}
-	std::thread(&Providers::reader, this, p, u.chan, launch).detach();
+	note(p, "started " + util::narrow(program_) + ", process " + std::to_string(u.pid) + ", in " +
+			std::to_string(GetTickCount64() - now) + " ms");
+	read_next(p);
 }
 
-// @p is no longer current: told, then gone.  Without mu_
-void Providers::stop(const P &p)
+// It exited by itself, or was ended for a lost channel
+void Providers::exited(const P &p)
 {
+	uint64_t now = GetTickCount64();
+	DWORD code = 0;
+	GetExitCodeProcess(p->proc, &code);
+	next_backoff(p->backoff, now - p->started_at);
+	p->restart_at = now + p->backoff;
+	note(p, "it exited with code " + std::to_string(code) + "; started again in " +
+			std::to_string(p->backoff / 1000) + " s");
+	end(p);
+	std::lock_guard<std::mutex> l(mu_);
+	ph_restarted(&p->host);
+	p->next.reset(); // a profile it gave, not started yet
+}
+
+// @p is no longer current.  One that still leaves has no more time
+void Providers::leave(const P &p)
+{
+	if (leaving_)
+		end(leaving_);
+	leaving_ = nullptr;
+	if (!p->proc)
+		return;
 	send_events(p); // the user's last presses: a sign-out, say
 	Out<> ev;
 	ph_event_shutdown(&ev.o);
 	send(p, text(ev.o));
-	HANDLE proc, job;
-	{
-		std::lock_guard<std::mutex> l(mu_);
-		proc = p->proc, job = p->job;
-		p->proc = p->job = nullptr;
-	}
-	if (proc && WaitForSingleObject(proc, SHUTDOWN_MS) == WAIT_TIMEOUT)
-		TerminateJobObject(job, 1);
-	end_reader(p); // a copy of its channel elsewhere keeps no reader of ours
-	if (proc)
-		CloseHandle(proc);
-	if (job)
-		CloseHandle(job);
+	p->kill_at = GetTickCount64() + SHUTDOWN_MS;
+	leaving_ = p;
+}
+
+void Providers::end(const P &p)
+{
+	close_channel(p, true);
+	if (!p->proc)
+		return;
+	TerminateJobObject(p->job, 1); // it, if it still runs, and what it started
+	CloseHandle(p->job);
+	CloseHandle(p->proc);
+	p->job = p->proc = nullptr;
 }
 
 // ---------------------------------------------------------------------
 // The channel
 
-void Providers::send(const P &p, const std::string &msg, unsigned launch)
+void Providers::read_next(const P &p)
 {
-	std::lock_guard<std::mutex> w(p->write);
-	if (!p->chan || p->deaf || (launch && p->chan_launch != launch))
-		return; // gone, not reading, or an old start's channel
+	if (!channel_read_begin(p->chan, &p->read, p->request.data(), (DWORD)p->request.size()))
+		close_channel(p, false);
+}
+
+// Without its channel it is of no use: ended, and started again.  @reading:
+// a read is under way
+void Providers::close_channel(const P &p, bool reading)
+{
+	if (!p->chan)
+		return;
+	channel_close(p->chan, reading ? &p->read : nullptr);
+	p->chan = nullptr;
+	TerminateJobObject(p->job, 1);
+}
+
+void Providers::send(const P &p, const std::string &msg, bool reply)
+{
+	if (!p->chan || p->deaf)
+		return;
 	uint64_t t0 = GetTickCount64();
 	bool sent = channel_write(p->chan, msg.data(), (DWORD)msg.size(), SEND_MS);
 	uint64_t took = GetTickCount64() - t0;
-	// events; a reply is logged with its request
-	if (!launch)
+	if (!reply) // that is logged with its request
 		note(p, "-> " + summary(msg) +
 				(took >= 100 ? " (" + std::to_string(took) + " ms to write)" : ""));
 	if (!sent) {
@@ -282,18 +312,6 @@ void Providers::send_events(const P &p)
 		send(p, e);
 }
 
-void Providers::end_reader(const P &p)
-{
-	std::lock_guard<std::mutex> w(p->write);
-	if (p->chan)
-		CancelIoEx(p->chan, nullptr); // open while set: its reader clears it, then closes it
-}
-
-bool Providers::live_locked(const P &p, unsigned launch) const
-{
-	return !quitting_ && p == current_ && p->launch == launch;
-}
-
 // The tunnel as phost sees it, for @p
 struct ph_tunnel Providers::tunnel_locked(const P &p)
 {
@@ -310,47 +328,30 @@ struct ph_tunnel Providers::tunnel_locked(const P &p)
 	return r;
 }
 
-// Its requests until the channel closes; then it is of no use, and goes
-void Providers::reader(P p, HANDLE chan, unsigned launch)
+void Providers::serve(const P &p)
 {
-	try {
-		std::vector<char> buf(PROVIDER_MAX);
-		for (;;) {
-			DWORD n = 0;
-			if (!channel_read(chan, buf.data(), (DWORD)buf.size(), &n, INFINITE))
-				break;
-			std::string msg(buf.data(), n);
-			// the profile check, the slow part, before the lock
-			const char *body;
-			size_t blen;
-			ph_body(msg.data(), msg.size(), &body, &blen);
-			std::string profile_error = blen ? check_profile(std::string(body, blen)) : "";
-			std::string reply;
-			{
-				std::lock_guard<std::mutex> l(mu_);
-				if (live_locked(p, launch))
-					reply = handle_locked(p, msg,
-							      profile_error.empty() ? nullptr
-										    : profile_error.c_str());
-				else
-					reply = "id=" + Msg::decode(msg).get("id").substr(0, 32) +
-						"\nstatus=error\nerrno=ESHUTDOWN\nmessage=stopping\n";
-			}
-			if (!reply.empty()) // a read's comes when it is done
-				send(p, reply, launch);
-		}
-	} catch (...) {
-		// out of memory: as a closed channel
+	DWORD n;
+	if (!channel_read_end(p->chan, &p->read, &n)) {
+		close_channel(p, false);
+		return;
 	}
+	std::string msg(p->request.data(), n), reply;
+	// the profile check, the slow part, before the lock
+	const char *body;
+	size_t blen;
+	ph_body(msg.data(), msg.size(), &body, &blen);
+	std::string profile_error = blen ? check_profile(std::string(body, blen)) : "";
 	{
-		std::lock_guard<std::mutex> w(p->write);
-		if (p->chan == chan)
-			p->chan = nullptr;
+		std::lock_guard<std::mutex> l(mu_);
+		if (p == current_ && !quitting_)
+			reply = handle_locked(p, msg, profile_error.empty() ? nullptr : profile_error.c_str());
+		else
+			reply = "id=" + Msg::decode(msg).get("id").substr(0, 32) +
+				"\nstatus=error\nerrno=ESHUTDOWN\nmessage=stopping\n";
 	}
-	CloseHandle(chan);
-	std::lock_guard<std::mutex> l(mu_);
-	if (live_locked(p, launch) && p->job)
-		TerminateJobObject(p->job, 1); // the watcher starts it again
+	if (!reply.empty()) // a disk read's comes when it is done
+		send(p, reply, true);
+	read_next(p);
 }
 
 std::string Providers::handle_locked(const P &p, const std::string &msg, const char *profile_error)
@@ -475,84 +476,116 @@ void Providers::work()
 	}
 }
 
-// Whose provider runs, its restarts and kills, the tunnel's changes
+// Every TICK_MS: whose provider runs, its restart, and what it is told of the
+// tunnel.  The users not only on a notice: one may come before we listen
+void Providers::tick()
+{
+	follow_users();
+	P p = current_; // only this thread changes it
+	if (!p)
+		return;
+	if (!p->proc && p->restart_at && GetTickCount64() >= p->restart_at) {
+		send_events(p); // to nobody: they are not for the new one
+		launch(p);
+	}
+	{
+		std::lock_guard<std::mutex> l(mu_);
+		// a sign-in that timed out: the provider stops it
+		Out<> o, late;
+		ph_tick(&p->host, GetTickCount64(), &o.o, &late.o);
+		if (o.o.len) {
+			note(p, "no word from it on the sign-in in " +
+					std::to_string(PH_BUSY_MS / 60000) +
+					" minutes: signed out (timeout)");
+			tell_locked(p, text(o.o));
+		}
+		// a read with no answer: ETIMEDOUT
+		if (late.o.len && !late.o.failed) {
+			note(p, "disk encryption: no answer in " +
+					std::to_string(PH_READ_MS / 1000) + " s (ETIMEDOUT)");
+			tell_locked(p, text(late.o));
+		}
+		// a start under way is not the provider's to see: the
+		// worker tells a failure, and the next tick the outcome
+		struct ph_tunnel t = tunnel_locked(p);
+		struct tunnel_info st;
+		control_tunnel(control_, &st);
+		if (t.owner == PH_SELF)
+			self_epoch_ = st.epoch;
+		// a tunnel that came and went between two ticks is a change too
+		std::string key = std::to_string(t.state) + " " + std::to_string(t.owner) + " " +
+				  std::to_string(st.epoch);
+		if (!p->starting && !p->next && key != last_tunnel_) {
+			last_tunnel_ = key;
+			// its tunnel ended by itself: the GUI says why
+			if (st.died && st.died == self_epoch_ && t.owner == PH_NOBODY) {
+				self_epoch_ = 0;
+				ph_tunnel_failed(&p->host, &t, st.died_why, &o.o);
+			} else {
+				ph_event_tunnel(&t, &o.o);
+			}
+			tell_locked(p, text(o.o));
+		}
+	}
+	send_events(p);
+}
+
+// Until the service stops, and the last provider has gone
 void Providers::watch()
 {
-	HANDLE ev[] = {quit_, change_, wake_, disk_.done};
-	for (;;) {
-		DWORD w = WaitForMultipleObjects(4, ev, FALSE, 500);
-		if (w == WAIT_OBJECT_0)
-			return;
-		if (w == WAIT_OBJECT_0 + 3)
-			answer_disk();
-		// every tick, not only on a notice: one may come before we listen
-		follow_users();
-		P p;
-		{
-			std::lock_guard<std::mutex> l(mu_);
-			p = current_;
-			if (p) {
-				uint64_t now = GetTickCount64();
-				if (p->proc && WaitForSingleObject(p->proc, 0) == WAIT_OBJECT_0) {
-					next_backoff(p->backoff, now - p->started_at);
-					p->restart_at = now + p->backoff;
-					DWORD code = 0;
-					GetExitCodeProcess(p->proc, &code);
-					note(p, "it exited with code " + std::to_string(code) +
-							"; started again in " +
-							std::to_string(p->backoff / 1000) + " s");
-					CloseHandle(p->proc), p->proc = nullptr;
-					CloseHandle(p->job), p->job = nullptr;
-					ph_restarted(&p->host);
-					p->next.reset(); // a profile it gave, not started yet
-					end_reader(p);
-				}
-				if (!p->proc && p->restart_at && now >= p->restart_at)
-					launch_locked(p);
+	uint64_t tick_at = 0;
+	bool quit = false;
+	while (!quit || leaving_) {
+		// a request comes before its sender's exit; one that floods us
+		// holds up neither what is before it nor what the clock does
+		HANDLE h[8] = {quit_, change_, wake_, disk_.done};
+		P cur = current_, old = leaving_;
+		DWORD n = 4, cur_read = 8, old_read = 8, cur_exit = 8, old_exit = 8;
+		if (cur && cur->chan)
+			h[cur_read = n++] = cur->read.hEvent;
+		if (old && old->chan)
+			h[old_read = n++] = old->read.hEvent;
+		if (cur && cur->proc)
+			h[cur_exit = n++] = cur->proc;
+		if (old)
+			h[old_exit = n++] = old->proc;
+
+		uint64_t now = GetTickCount64(), until = tick_at;
+		if (old && (quit || old->kill_at < until))
+			until = old->kill_at;
+		DWORD w = WaitForMultipleObjects(n, h, FALSE, until > now ? (DWORD)(until - now) : 0);
+		if (w == 0) {
+			quit = true;
+			{
+				std::lock_guard<std::mutex> l(mu_);
+				current_ = nullptr;
 			}
-		}
-		if (!p)
+			if (cur)
+				leave(cur);
 			continue;
-		{
-			std::lock_guard<std::mutex> l(mu_);
-			// a sign-in that timed out: the provider stops it
-			Out<> o, late;
-			ph_tick(&p->host, GetTickCount64(), &o.o, &late.o);
-			if (o.o.len) {
-				note(p, "no word from it on the sign-in in " +
-						std::to_string(PH_BUSY_MS / 60000) +
-						" minutes: signed out (timeout)");
-				tell_locked(p, text(o.o));
-			}
-			// a read with no answer: ETIMEDOUT
-			if (late.o.len && !late.o.failed) {
-				note(p, "disk encryption: no answer in " +
-						std::to_string(PH_READ_MS / 1000) + " s (ETIMEDOUT)");
-				tell_locked(p, text(late.o));
-			}
-			// a start under way is not the provider's to see: the
-			// worker tells a failure, and the next tick the outcome
-			struct ph_tunnel t = tunnel_locked(p);
-			struct tunnel_info st;
-			control_tunnel(control_, &st);
-			if (t.owner == PH_SELF)
-				self_epoch_ = st.epoch;
-			// a tunnel that came and went between two ticks is a change too
-			std::string key = std::to_string(t.state) + " " + std::to_string(t.owner) + " " +
-					  std::to_string(st.epoch);
-			if (!p->starting && !p->next && key != last_tunnel_) {
-				last_tunnel_ = key;
-				// its tunnel ended by itself: the GUI says why
-				if (st.died && st.died == self_epoch_ && t.owner == PH_NOBODY) {
-					self_epoch_ = 0;
-					ph_tunnel_failed(&p->host, &t, st.died_why, &o.o);
-				} else {
-					ph_event_tunnel(&t, &o.o);
-				}
-				tell_locked(p, text(o.o));
-			}
 		}
-		send_events(p);
+		if (w == 1)
+			tick_at = 0;
+		else if (w == 2 && cur)
+			send_events(cur);
+		else if (w == 3)
+			answer_disk();
+		else if (w == cur_read)
+			serve(cur);
+		else if (w == old_read)
+			serve(old);
+		else if (w == cur_exit)
+			exited(cur);
+
+		now = GetTickCount64();
+		if (old && (w == old_exit || now >= old->kill_at)) {
+			end(old);
+			leaving_ = nullptr;
+		}
+		if (!quit && now >= tick_at) {
+			tick();
+			tick_at = GetTickCount64() + TICK_MS;
+		}
 	}
 }
 
