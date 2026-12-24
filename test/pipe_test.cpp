@@ -251,7 +251,7 @@ void test_profiles()
 
 HANDLE dial()
 {
-	for (int i = 0; i < 500; i++) {
+	for (int i = 0; i < 1000; i++) {
 		HANDLE p = CreateFileW(UVPN_PIPE_NAME, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
 				       OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
 				       nullptr);
@@ -310,6 +310,17 @@ void test_serve()
 	CHECK(!ReadFile(silent, &c, 1, &n, nullptr));
 	CHECK(GetTickCount64() - t0 >= 4900);
 	CloseHandle(silent);
+
+	// as many as are served at once ask and do not read: let go too
+	std::vector<HANDLE> deaf;
+	for (int i = 0; i < 64; i++) {
+		HANDLE p = dial();
+		CHECK(p != INVALID_HANDLE_VALUE && WriteFile(p, "cmd=hello\n", 10, &n, nullptr));
+		deaf.push_back(p);
+	}
+	CHECK_EQ(talk(dial(), "cmd=hello\n"), "ok=1\nversion=1\n");
+	for (HANDLE p : deaf)
+		CloseHandle(p);
 
 	SetEvent(quit);
 	server.join();
