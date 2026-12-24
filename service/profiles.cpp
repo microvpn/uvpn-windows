@@ -62,8 +62,8 @@ bool trusted_dir(const std::wstring &d)
 // be made ours.
 bool make_dirs()
 {
-	Sd sd(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
-	if (!sd.valid()) {
+	SECURITY_ATTRIBUTES sa; // not freed: this is done once
+	if (!sd_make(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)", &sa)) {
 		event_log(EVENTLOG_ERROR_TYPE,
 			  L"the data folders' security descriptor: error %lu", GetLastError());
 		return false;
@@ -85,11 +85,11 @@ bool make_dirs()
 			event_log(EVENTLOG_WARNING_TYPE, L"%ls was not the service's: moved to %ls",
 				  d.c_str(), aside.c_str());
 		}
-		CreateDirectoryW(d.c_str(), &sd.sa);
+		CreateDirectoryW(d.c_str(), &sa);
 		SetFileSecurityW(d.c_str(),
 				 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION |
 					 PROTECTED_DACL_SECURITY_INFORMATION,
-				 sd.sd);
+				 sa.lpSecurityDescriptor);
 		if (!trusted_dir(d)) {
 			event_log(EVENTLOG_ERROR_TYPE, L"cannot make %ls the service's", d.c_str());
 			return false;
