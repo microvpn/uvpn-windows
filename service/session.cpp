@@ -9,8 +9,9 @@
 #include <algorithm>
 
 #include "channel.h"
-#include "rdp.h"
 #include "profiles.h"
+#include "rdp.h"
+#include "refusal.h"
 #include "setup.h"
 #include "util.h"
 
@@ -505,17 +506,18 @@ std::string Session::why_it_ended(DWORD code)
 	// a problem it named; else, if it ended before it had a peer to
 	// report, what it said last (a profile it refused, a key that
 	// does not load: uvpn_refusal())
-	std::string why, last;
+	char why[REFUSAL_LEN] = "";
+	std::string last;
 	for (const char *line : out_.last)
 		if (line[0])
 			last += std::string(line) + "\n";
 	if (out_.problem[0])
-		why = uvpn_refusal(out_.problem);
+		uvpn_refusal(out_.problem, why);
 	else if (code && !peers_.n && !last.empty())
-		why = uvpn_refusal(last);
-	return why.empty() ? "uvpn stopped unexpectedly (exit code " + std::to_string(code) +
-				     "). See Show log."
-			   : why + " (uvpn stopped). See Show log.";
+		uvpn_refusal(last.c_str(), why);
+	if (why[0])
+		return std::string(why) + " (uvpn stopped). See Show log.";
+	return "uvpn stopped unexpectedly (exit code " + std::to_string(code) + "). See Show log.";
 }
 
 // uvpn has exited: undo everything done for it, and only then say so.  A
