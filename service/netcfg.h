@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * uvpn-service: what the service configures on the system for a uvpn
- * session.  uvpn sends net-set, the complete settings it wants in force
+ * uvpn-service: what the service configures on the system for a
+ * tunnel.  uvpn sends net-set, the complete settings it wants in force
  * (netset.h in uvpn, docs/PRIVSEP.md there), and netcfg_apply() makes the
  * system match it:
  *
@@ -58,7 +58,7 @@ struct netcfg {
 	netcfg_log_fn log;
 	void *log_ctx;
 
-	/* our adapter, while a session has it (netcfg_begin()) */
+	/* our adapter, while a tunnel has it (netcfg_begin()) */
 	NET_LUID luid;
 	bool active;
 
@@ -94,7 +94,7 @@ void netcfg_init(struct netcfg *n, netcfg_log_fn log, void *log_ctx);
  * host routes, the adapter @guid's addresses and routes) */
 void netcfg_wipe_stale(struct netcfg *n, const wchar_t *guid);
 
-/* A new session on the adapter @guid: clear it, set its MTU.  False if
+/* A new tunnel on the adapter @guid: clear it, set its MTU.  False if
  * there is no such adapter. */
 bool netcfg_begin(struct netcfg *n, const wchar_t *guid);
 
@@ -109,7 +109,7 @@ void netcfg_set_rdp(struct netcfg *n, const struct plan_rdp_peer *peers, int npe
  * and the DNS rules are put back where a policy refresh took them */
 void netcfg_network_changed(struct netcfg *n);
 
-/* The session is over: remove everything */
+/* The tunnel is over: remove everything */
 void netcfg_end(struct netcfg *n);
 
 /* The adapter's name, index and MTU, for uvpn's hello */

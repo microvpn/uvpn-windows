@@ -8,7 +8,7 @@
  * their own connection: its packets come in on the network, its replies
  * would go into the tunnel.  So each peer of a connection Remote Desktop
  * accepted gets a host route outside the tunnel, as a server does
- * (netcfg_set_rdp(), plan_kept()).  The session looks every second.
+ * (netcfg_set_rdp(), plan_kept()).  The tunnel looks every second.
  *
  * Every such route sends that address's traffic around the tunnel, so
  * only what cannot be faked counts:

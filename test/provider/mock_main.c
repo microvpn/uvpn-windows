@@ -89,7 +89,7 @@ static char *read_beside(const wchar_t *name, size_t *len)
 /* ------------------------------------------------------------------ */
 /* Sign-in in the browser: a listener on 127.0.0.1.  It stays open after
  * the first sign-in: its page is also a pretend controller's console,
- * which can remove the device or end the session */
+ * which can remove the device or end the tunnel */
 
 static SOCKET g_listen = INVALID_SOCKET;
 static HANDLE g_listen_ev;

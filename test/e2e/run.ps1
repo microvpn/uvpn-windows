@@ -4,7 +4,7 @@
 # $env:E2E_SERVER_A to _E): serverA and serverB with split DNS, serverC
 # full tunnel, all in one profile, and A and B alone; serverD and serverE
 # alone, each pushing a route that covers the server itself.  Each test
-# checks what it is about and that the session leaves nothing behind.
+# checks what it is about and that the tunnel leaves nothing behind.
 # Exit code 1 if any test failed.
 #
 # Copyright (C) 2026 OpenVPN Inc.
@@ -579,7 +579,7 @@ Test 'Managed mode: a provider signs in, connects, disconnects, signs out' {
 		if ((State) -notmatch 'disconnected') { throw "up again after revoked: $(State)" }
 		if ((Field account-text) -notmatch 'removed') { throw "no reason given: $(Field account-text)" }
 		Remove-Item "$pd\mock-state", "$pd\mock-signin"
-		Assert-Clean 'after the controller ended the session'
+		Assert-Clean 'after the controller ended the tunnel'
 
 		# Another user: someone else's VPN, nothing to steer
 		$user = 'uvpne2em'

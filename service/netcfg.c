@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
- * uvpn-service: the network settings of a uvpn session (netcfg.h)
+ * uvpn-service: the network settings of a tunnel (netcfg.h)
  *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
@@ -24,11 +24,11 @@
 #include "wfp.h"
 #include "winerr.h"
 
-/* The adapter's MTU for a session, as Linux's ovpn module sets it: 1500
+/* The adapter's MTU for a tunnel, as Linux's ovpn module sets it: 1500
  * less the worst-case overhead (IPv6 40 + TCP 20 + OpenVPN 4 + packet id
  * 4 + tag 16 = 84), so tunnel packets need no IP fragmentation, which NATs
  * and some networks drop.  TCP inside the tunnel derives its MSS from it. */
-#define SESSION_MTU 1416
+#define TUNNEL_MTU 1416
 
 /* The host routes outside the tunnel, for a crashed run's to be removed */
 #define REG_KEY	   L"SOFTWARE\\uvpn"
@@ -187,7 +187,7 @@ static bool is_unspecified(const SOCKADDR_INET *a)
 }
 
 /* ---------------------------------------------------------------------
- * The session's adapter
+ * The tunnel's adapter
  */
 
 void netcfg_init(struct netcfg *n, netcfg_log_fn log, void *log_ctx)
@@ -205,7 +205,7 @@ static bool guid_luid(const wchar_t *guid, NET_LUID *luid)
 	       ConvertInterfaceGuidToLuid(&g, luid) == NO_ERROR;
 }
 
-/* SESSION_MTU and no duplicate address detection, for both families:
+/* TUNNEL_MTU and no duplicate address detection, for both families:
  * NOT_FOUND is a family that is off on the adapter */
 static DWORD set_iface(const NET_LUID *luid)
 {
@@ -220,7 +220,7 @@ static DWORD set_iface(const NET_LUID *luid)
 		row.InterfaceLuid = *luid;
 		err = GetIpInterfaceEntry(&row);
 		if (err == NO_ERROR) {
-			row.NlMtu = SESSION_MTU; /* above IPv6's 1280 */
+			row.NlMtu = TUNNEL_MTU; /* above IPv6's 1280 */
 			row.DadTransmits = 0;
 			row.SitePrefixLength = 0; /* must be 0 for IPv4, ignored otherwise */
 			err = SetIpInterfaceEntry(&row);
@@ -249,7 +249,7 @@ bool netcfg_begin(struct netcfg *n, const wchar_t *guid)
 		return false;
 	n->active = true;
 
-	/* only one session at a time holds the adapter: anything on it is
+	/* only one tunnel at a time holds the adapter: anything on it is
 	 * stale (a crashed run, or another VPN client that used it) */
 	clear_adapter(n);
 
@@ -269,7 +269,7 @@ bool netcfg_begin(struct netcfg *n, const wchar_t *guid)
 	 * carries nothing: connected, but passing no traffic */
 	err = set_iface(&n->luid);
 	if (err != NO_ERROR)
-		say(n, "failed: adapter MTU %d, no duplicate address detection: %s", SESSION_MTU,
+		say(n, "failed: adapter MTU %d, no duplicate address detection: %s", TUNNEL_MTU,
 		    win_error(err, why, sizeof(why)));
 	return true;
 }
@@ -651,7 +651,7 @@ static void drop_unneeded_bypass(struct netcfg *n)
 }
 
 /* ---------------------------------------------------------------------
- * The end of a session, and of a crashed run
+ * The end of a tunnel, and of a crashed run
  */
 
 static void remove_bypasses(struct netcfg *n)

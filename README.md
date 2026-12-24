@@ -73,7 +73,7 @@ privileges. It is the privileged helper of uvpn's `docs/PRIVSEP.md`:
   interface with WFP filters (`service/wfp.cpp`), so applications that send
   their own queries cannot leak them outside the tunnel either. A server
   that pushes `block-outside-dns` gets the same block when its DNS is for
-  all names, even without a full tunnel. Only the session's
+  all names, even without a full tunnel. Only the tunnel's
   adapter, never the default route outside redirect, gateways only on the
   tunnel, limits on everything. All of it is undone when uvpn exits, crashes
   or closes the channel, and what a crashed service left when it starts
@@ -158,7 +158,7 @@ tried by hand on the Windows 10 VM.
 | Who may do what | a standard user connects, but cannot add or remove profiles | 0.2.0 |
 | uvpn ends | disconnect, or uvpn killed: addresses, routes, DNS rules and the DNS block are gone at once | 0.2.0 |
 | Cancel | disconnecting while still connecting, at once and while a server is connecting: over within 5 s, nothing left behind | 0.2.0 |
-| A misbehaving uvpn | it cannot start other processes; closing its output does not end the session early | 0.1.2 |
+| A misbehaving uvpn | it cannot start other processes; closing its output does not end the tunnel early | 0.1.2 |
 | The service crashes | Windows restarts it every time, and it removes what the crashed run left | 0.1.2 |
 | Data plane in userspace | udco on ovpn-dco-win 3.0.1's packet mode (the default; `PacketMode` = 0 in `HKLM\SOFTWARE\uvpn` for the driver's): over UDP and TCP, 1 and 4 iperf3 streams each way, against OpenVPN 2.7 with the kernel's ovpn on Ubuntu 26.04; Windows Server 2025 on AWS c6in.8xlarge. 4 streams, UDP: 5.9-6.3 Gbit/s up, 7.4 down (the driver: 7.2 / 7.4); TCP: 6.2-6.3 up, 4.7-6.3 down | 0.1.8 |
 | A server reached through another server's DNS | one profile, two servers over udco: one pushes DNS for all names, the other is cut off by a firewall rule and reconnects by name, its lookup answered through the first one's tunnel; that tunnel carries traffic throughout (0.1.8 lost about 11 s of it every minute and never reconnected) | 0.1.9 |

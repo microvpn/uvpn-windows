@@ -41,7 +41,7 @@
 // [routes=D/P,D/P: the networks routed through the tunnel to it].  No value
 // has a space.
 //
-// uptime (top level) is how long the session has been connected, while
+// uptime (top level) is how long the tunnel has been connected, while
 // it is; dns-block=1 means DNS outside the tunnel is blocked.
 //
 // auth is a server asking the user to authenticate, until the server is up

@@ -147,7 +147,7 @@ static bool make_desktop(void)
  * desktop when user32 starts, and the service's own allow SYSTEM only, which
  * uvpn's token no longer counts as: it would fail to start
  * (STATUS_DLL_INIT_FAILED).  So uvpn gets its own, made once and open for
- * the life of the service.  The session starts one uvpn at a time, so no
+ * the life of the service.  The control starts one uvpn at a time, so no
  * lock. */
 static bool have_desktop(char *err, size_t errlen)
 {
@@ -267,7 +267,7 @@ static bool create_process(HANDLE token, HANDLE *in, struct uvpn_proc *u)
 }
 
 /* A job of its own for this uvpn: one process (it may start no other, which
- * would outlive the session holding the adapter), killed when the session
+ * would outlive the tunnel holding the adapter), killed when the tunnel
  * ends, or with the service if that crashes (closing the last handle kills
  * the job) */
 static bool confine(struct uvpn_proc *u)
