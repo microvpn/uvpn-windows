@@ -167,7 +167,7 @@ std::string lower(std::string s)
 // open handle), whoever added it (a Network Configuration Operator is no
 // administrator): key material comes inline, and the options the service
 // sets itself are refused.
-std::string check_profile(const std::string &text)
+static std::string check_profile(const std::string &text)
 {
 	if (text.size() > MAX_PROFILE)
 		return "the profile is too large";
