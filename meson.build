@@ -157,6 +157,13 @@ test('svclog', executable('uvpn-svclog-test',
   include_directories : include_directories('service'),
   c_args              : win_args))
 
+# The channel to uvpn, but not how it is made
+test('channel', executable('uvpn-channel-test',
+  'test/channel_test.c', 'service/channel.c', 'service/winerr.c',
+  include_directories : include_directories('service'),
+  c_args              : win_args,
+  dependencies        : [cc.find_library('advapi32'), cc.find_library('ole32')]))
+
 # What uvpn prints, on its way to the log
 test('output', executable('uvpn-output-test',
   'test/output_test.c', 'service/output.c', 'service/svclog.c',
