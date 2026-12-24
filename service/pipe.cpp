@@ -37,14 +37,15 @@ constexpr DWORD MAX_CLIENTS = 64;
 Msg add_profile(const Msg &req)
 {
 	std::string name = req.get("name");
-	if (!valid_name(name))
+	wchar_t path[MAX_PATH];
+	if (!profile_path(name.c_str(), path, MAX_PATH))
 		return proto::error("invalid profile name '" + name +
 				    "': use letters, digits, space, '-', '_' and '.'");
 	char why[CONTROL_ERR];
 	if (!profile_check(req.body.data(), req.body.size(), why, sizeof(why)))
 		return proto::error(why);
 
-	std::wstring path = profile_path(name), tmp = path + L".tmp";
+	std::wstring tmp = std::wstring(path) + L".tmp";
 	HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
 			       FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (h == INVALID_HANDLE_VALUE)
@@ -52,7 +53,7 @@ Msg add_profile(const Msg &req)
 	DWORD n;
 	BOOL ok = WriteFile(h, req.body.data(), (DWORD)req.body.size(), &n, nullptr);
 	CloseHandle(h);
-	if (!ok || !MoveFileExW(tmp.c_str(), path.c_str(), 0)) {
+	if (!ok || !MoveFileExW(tmp.c_str(), path, 0)) {
 		DWORD e = GetLastError();
 		DeleteFileW(tmp.c_str());
 		if (e == ERROR_ALREADY_EXISTS)
@@ -64,11 +65,12 @@ Msg add_profile(const Msg &req)
 
 Msg remove_profile(const std::string &name, struct control *control)
 {
-	if (!valid_name(name))
+	wchar_t path[MAX_PATH];
+	if (!profile_path(name.c_str(), path, MAX_PATH))
 		return proto::error("no profile '" + name + "'");
 	if (control_is_active(control, name.c_str()))
 		return proto::error("'" + name + "' is connected: disconnect first");
-	if (!DeleteFileW(profile_path(name).c_str()))
+	if (!DeleteFileW(path))
 		return proto::error("cannot remove '" + name +
 				    "': " + util::win_error(GetLastError()));
 	return proto::ok();
@@ -83,8 +85,11 @@ Msg status(struct who who, struct control *control, struct provider *provider)
 	for (auto &f : Msg::decode(text).fields)
 		m.fields.push_back(f);
 	free(text);
-	for (auto &p : list_profiles())
-		m.set("profile", p);
+	char(*names)[PROFILE_NAME];
+	int n = profile_list(&names);
+	for (int i = 0; i < n; i++)
+		m.set("profile", names[i]);
+	free(names);
 	char managed[PROVIDER_STATUS]; // managed mode's, for a provider's user
 	provider_status(provider, who, managed, sizeof(managed));
 	for (auto &f : Msg::decode(managed).fields)

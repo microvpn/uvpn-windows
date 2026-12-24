@@ -335,7 +335,7 @@ bool control_connect_managed(struct control *ctl, const char *text, size_t len,
 	ok = can_start(ctl, "a tunnel is up: '%s'", err, errlen) &&
 	     profile_check(text, len, err, errlen);
 	if (ok) {
-		/* a label no profile can have (valid_name()) */
+		/* a label no profile can have (profile_valid_name()) */
 		ok = write_file(path, text, len, err, errlen) &&
 		     start(ctl, "(managed)", path, sid, true, err, errlen);
 		if (!ok)

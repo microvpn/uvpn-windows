@@ -1,47 +1,49 @@
-// SPDX-License-Identifier: MPL-2.0
-// uvpn-service: where it keeps its files, and the profiles (uvpn configs)
-// in %ProgramData%\uvpn\config.
-//
-// Copyright (C) 2026 OpenVPN Inc.
-// Author: Lev Stipakov <lev@lestisoftware.fi>
-
-#pragma once
-
-#include <windows.h>
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * uvpn-service: where it keeps its files, and the profiles
+ *
+ * Its files are in %ProgramData%\uvpn, the profiles (uvpn configs) in config
+ * there, each as NAME.conf
+ *
+ * Copyright (C) 2026 OpenVPN Inc.
+ * Author: Lev Stipakov <lev@lestisoftware.fi>
+ */
+#ifndef UVPN_PROFILES_H
+#define UVPN_PROFILES_H
 
 #include <stdbool.h>
 #include <stddef.h>
-
-#define MAX_PROFILE (256 * 1024)
+#include <windows.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// For C.  The file @name in data_dir()
+#define PROFILE_NAME 65 /* a profile's name, with its NUL */
+#define MAX_PROFILE  (256 * 1024)
+
+/* Make our directories the service's own (see there); false if they cannot be */
+bool make_dirs(void);
+
+/* The file @name of ours; @name "": the directory they are in */
 void data_file(const wchar_t *name, wchar_t *path, size_t len);
-// The profile @name's file; false if there is no such profile
+
+/* May a profile have this name (it becomes a file's)? */
+bool profile_valid_name(const char *name);
+/* The file of the profile @name, there or not; false if it cannot have one */
+bool profile_path(const char *name, wchar_t *path, size_t len);
+/* The same, and false if there is no such profile */
 bool profile_find(const char *name, wchar_t *path, size_t len);
-// Are the @n bytes at @text a profile the service may give uvpn?  False with
-// the reason in @err (profile_check.c)
+typedef char profile_name[PROFILE_NAME];
+/* The profiles' names, sorted, in *@names, for free(); how many */
+int profile_list(profile_name **names);
+
+/* Are the @n bytes at @text a profile the service may give uvpn?  False with
+ * the reason in @err (profile_check.c) */
 bool profile_check(const char *text, size_t n, char *err, size_t errlen);
 
 #ifdef __cplusplus
 }
+#endif
 
-#include <string>
-#include <vector>
-
-std::wstring data_dir();   // %ProgramData%\uvpn
-std::wstring config_dir(); // its config, the profiles
-
-// Make data_dir() and config_dir() the service's own (see there).  False
-// if they cannot be.
-bool make_dirs();
-
-// Is @n a name a profile may have (it becomes a file name)?
-bool valid_name(const std::string &n);
-std::wstring profile_path(const std::string &name);
-std::vector<std::string> list_profiles(); // sorted
-
-#endif // __cplusplus
+#endif /* UVPN_PROFILES_H */
