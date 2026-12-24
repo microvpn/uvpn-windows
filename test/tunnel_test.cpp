@@ -35,7 +35,7 @@ int g_failed;
 
 const struct who USER{"S-1-5-21-1", false}, OTHER{"S-1-5-21-2", false};
 
-// The control under test, as pipe.cpp and the provider use it
+// The control under test, as answer.c and the provider use it
 struct {
 	struct control *ctl = control_new();
 	char err[CONTROL_ERR];

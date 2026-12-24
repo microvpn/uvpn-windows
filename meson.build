@@ -93,7 +93,7 @@ netset_dep = uvpn_proj.get_variable('netset_dep')
 phost_dep = dependency('uvpn-phost')
 
 executable('uvpn-service',
-  'service/main.cpp', 'service/control.c', 'service/tunnel.c', 'service/svclog.c', 'service/output.c', 'service/refusal.c', 'service/peers.c',
+  'service/main.c', 'service/control.c', 'service/tunnel.c', 'service/svclog.c', 'service/output.c', 'service/refusal.c', 'service/peers.c',
   'service/launch.c',
   'service/pipe.c', 'service/answer.c', 'service/text.c', 'service/caller.c', 'service/profiles.c', 'service/eventlog.c', 'service/sd.c', 'service/profile_check.c',
   'service/setup.c', 'service/netcfg.c', 'service/plan.c',
