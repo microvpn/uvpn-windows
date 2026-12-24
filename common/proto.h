@@ -65,11 +65,13 @@
 #include <utility>
 #include <vector>
 
+#include "pipename.h"
+
 namespace proto {
 
-constexpr wchar_t PIPE_NAME[] = L"\\\\.\\pipe\\uvpn";
-constexpr int VERSION = 1;
-constexpr size_t MAX_MSG = 512 * 1024;
+constexpr wchar_t PIPE_NAME[] = UVPN_PIPE_NAME;
+constexpr int VERSION = UVPN_PIPE_VERSION;
+constexpr size_t MAX_MSG = UVPN_PIPE_MSG;
 
 struct Msg {
 	std::vector<std::pair<std::string, std::string>> fields;
