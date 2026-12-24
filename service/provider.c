@@ -34,11 +34,11 @@ void provider_start(struct provider *p)
 {
 	if (!provider_program(p->program))
 		return; /* none is set up: nothing to start, nothing to watch */
+	WideCharToMultiByte(CP_UTF8, 0, p->program, -1, p->program_text, sizeof(p->program_text),
+			    NULL, NULL);
 	p->quit = CreateEventW(NULL, FALSE, FALSE, NULL);
 	p->change = CreateEventW(NULL, FALSE, FALSE, NULL);
 	p->wake = CreateEventW(NULL, FALSE, FALSE, NULL);
-	WideCharToMultiByte(CP_UTF8, 0, p->program, -1, p->program_text, sizeof(p->program_text),
-			    NULL, NULL);
 	if (p->quit && p->change && p->wake)
 		p->thread = CreateThread(NULL, 0, provider_run, p, 0, NULL);
 	if (!p->thread)
