@@ -63,5 +63,5 @@ the user's presses and refusals. The lines since the last tunnel ended
 are kept at the start of the next tunnel's log, so that its sign-in and
 its start read as one.
 
-`service/provider.cpp` is the process, the pipe and the user's session;
-`service/provider.h` says how it uses phost.
+`service/provider_run.c` is the process, the pipe, the user's session and
+the tunnel's start; `service/provider.h` says how it uses phost.

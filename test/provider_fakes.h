@@ -19,6 +19,8 @@ void fake_seat(DWORD session, const std::string &sid);
 // (provider_child.c)
 void fake_program(const std::string &how);
 extern std::atomic<bool> fake_registered; // a provider is set up
+extern std::atomic<DWORD> fake_launch_ms; // how long its start takes
+extern std::atomic<bool> fake_launching;  // one is under way
 
 // The programs started so far, and the @i-th: what it was sent, a line a
 // message; a line of orders for it; whether it still runs
@@ -37,6 +39,7 @@ extern std::atomic<bool> fake_connecting;  // one is under way
 extern std::atomic<bool> fake_slow_stop;   // a stop waits for tunnel_stopped()
 void tunnel_stopped();
 void tunnel_died(const std::string &why); // by itself
+void tunnel_of(const std::string &sid);   // up, connected by hand
 
 // The log of the provider's lines
 std::string provider_log();

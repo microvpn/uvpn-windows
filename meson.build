@@ -100,7 +100,7 @@ executable('uvpn-service',
   'service/nrpt.c', 'service/helper.c', 'service/msg.c', 'service/wfp.c', 'service/netwatch.c',
   'service/winerr.c', 'service/channel.c',
   'service/wayout.c',
-  'service/provider.cpp', 'service/provider_launch.c', 'service/disk.c', 'service/disk_wmi.cpp', 'service/seat.c', 'service/token.c', 'service/rdp.c',
+  'service/provider.c', 'service/provider_run.c', 'service/provider_launch.c', 'service/disk.c', 'service/disk_wmi.cpp', 'service/seat.c', 'service/token.c', 'service/rdp.c',
   service_res,
   include_directories : common_inc,
   c_args              : win_args,
@@ -159,14 +159,16 @@ endforeach
 # with a stand-in for the program and for the tunnel
 provider_test = executable('uvpn-provider-test',
   'test/provider_test.cpp', 'test/provider_fakes.cpp', 'test/provider_child.c',
-  'service/provider.cpp', 'service/disk.c', 'service/channel.c', 'service/winerr.c',
+  'service/provider.c', 'service/provider_run.c', 'service/disk.c', 'service/channel.c', 'service/winerr.c',
   include_directories : [common_inc, include_directories('service')],
-  c_args              : win_args,
+  c_args              : win_args + ['-DPROVIDER_REPLACE_MS=1500'],
   cpp_args            : win_args + ['-DPROVIDER_REPLACE_MS=1500'],
   dependencies        : [cpp.find_library('advapi32'), cpp.find_library('wtsapi32'), phost_dep])
 foreach t : ['start', 'none', 'tunnel-up', 'replace', 'replace-stuck', 'cancel', 'presses',
              'restart', 'restart-keeps-tunnel', 'closes-channel', 'never-reads', 'floods',
-             'user-change', 'user-change-twice', 'disk', 'tunnel-died', 'shutdown']
+             'user-change', 'user-change-twice', 'disk', 'tunnel-died', 'shutdown',
+             'press-in-start', 'exits-with-profile', 'other-tunnel', 'too-large',
+             'disk-user-change']
   test('provider ' + t, provider_test, args : [t], timeout : 60)
 endforeach
 

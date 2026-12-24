@@ -69,7 +69,8 @@ const struct seat *seat_pick(const struct seat *seats, int n, DWORD, DWORD, cons
 // ---------------------------------------------------------------------
 // provider_launch.h: this program again, as provider_child.c
 
-std::atomic<bool> fake_registered{true};
+std::atomic<bool> fake_registered{true}, fake_launching;
+std::atomic<DWORD> fake_launch_ms;
 
 void fake_program(const std::string &how)
 {
@@ -123,6 +124,9 @@ bool provider_launch(const wchar_t *, DWORD, const char *sid, struct provider_pr
 		     size_t errlen)
 {
 	static std::atomic<int> count;
+	fake_launching = true;
+	Sleep(fake_launch_ms);
+	fake_launching = false;
 	std::wstring pipe = L"\\\\.\\pipe\\uvpn-provider-test-" +
 			    std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(count++);
 	SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
@@ -283,6 +287,15 @@ void tunnel_died(const std::string &why)
 	strcpy_s(g_tunnel.info.died_why, why.c_str());
 }
 
+void tunnel_of(const std::string &sid)
+{
+	std::lock_guard<std::mutex> l(g_tunnel.mu);
+	g_tunnel.info.state = TUNNEL_CONNECTED;
+	g_tunnel.info.managed = false;
+	strcpy_s(g_tunnel.info.owner, sid.c_str());
+	g_tunnel.info.epoch++;
+}
+
 std::string provider_log()
 {
 	std::lock_guard<std::mutex> l(g_mu);
@@ -292,8 +305,12 @@ std::string provider_log()
 // ---------------------------------------------------------------------
 // profiles.h, disk.h
 
-void event_log(WORD, const std::wstring &) {}
-std::string check_profile(const std::string &text) { return text == "BAD" ? "a bad profile" : ""; }
+void event_log_error(const char *) {}
+bool profile_check(const char *text, size_t n, char *err, size_t errlen)
+{
+	snprintf(err, errlen, "a bad profile");
+	return std::string(text, n) != "BAD";
+}
 
 std::atomic<DWORD> fake_disk_ms;
 std::atomic<int> fake_disk_reads;
