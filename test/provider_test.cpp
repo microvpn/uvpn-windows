@@ -13,7 +13,6 @@
 #include <string>
 #include <thread>
 
-#include "caller.h"
 #include "proto.h"
 #include "provider.h"
 #include "provider_child.h"
@@ -32,22 +31,22 @@ int g_failed;
 		}                                                                         \
 	} while (0)
 
-const Caller ANN{"ANN", false}, BOB{"BOB", false};
+const struct who ANN{"ANN", false}, BOB{"BOB", false};
 
 struct provider *g_provider = provider_new(nullptr);
 
 // What the GUI does; a press's refusal, or ""
-std::string press(const char *action, const Caller &c = ANN)
+std::string press(const char *action, struct who c = ANN)
 {
 	char err[CONTROL_ERR];
-	return provider_press(g_provider, action, c.who(), err, sizeof(err)) ? ""
+	return provider_press(g_provider, action, c, err, sizeof(err)) ? ""
 									   : std::string("refused: ") + err;
 }
 
-std::string status(const char *field, const Caller &c = ANN)
+std::string status(const char *field, struct who c = ANN)
 {
 	char text[PROVIDER_STATUS];
-	provider_status(g_provider, c.who(), text, sizeof(text));
+	provider_status(g_provider, c, text, sizeof(text));
 	return proto::Msg::decode(text).get(field);
 }
 
