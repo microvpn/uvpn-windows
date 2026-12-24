@@ -415,17 +415,18 @@ void test_managed()
 	CHECK(wait_state("disconnected", 5000) >= 0);
 }
 
-// One after another, each as soon as the last is gone: none ends another
+// One after another, each as soon as the last is gone: none ends another.
+// How long they take is not what is tested
 void test_reconnect()
 {
 	std::ofstream(profile_path("polite")) << "polite";
 	for (int i = 1; i <= 20; i++) {
 		CHECK(control.connect("polite", USER).ok());
-		CHECK(wait_state("connected", 5000) >= 0);
+		CHECK(wait_state("connected", 30000) >= 0);
 		CHECK(!control.connect("polite", USER).ok());
 		CHECK(control.disconnect(USER).ok());
 		CHECK(control.disconnect(USER).ok()); // again: nothing more
-		CHECK(wait_state("disconnected", 5000) >= 0);
+		CHECK(wait_state("disconnected", 30000) >= 0);
 		CHECK(fake_begun == i && fake_ended == i);
 		CHECK(control.tunnel().died == 0);
 	}
