@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // uvpn-service tests: what the tunnel uses, linked in place of the real
-// launch.c, netcfg.c, profiles.c, setup.cpp and rdp.c.  Nothing here
+// launch.c, netcfg.c, profiles.c, setup.c and rdp.c.  Nothing here
 // touches the network, the adapter or %ProgramData%.
 //
 // Copyright (C) 2026 OpenVPN Inc.
@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <string>
 
 #include "channel.h"
 #include "launch.h"
@@ -110,11 +111,9 @@ bool profile_check(const char *, size_t, char *, size_t) { return true; }
 // ---------------------------------------------------------------------
 // setup.h, rdp.h
 
-std::wstring setup::adapter_guid() { return L"{00000000-0000-0000-0000-000000000000}"; }
 bool setup_adapter_guid(wchar_t *guid, size_t len)
 {
-	std::wstring g = setup::adapter_guid();
-	return !g.empty() && g.size() < len && !wcscpy_s(guid, len, g.c_str());
+	return !wcscpy_s(guid, len, L"{00000000-0000-0000-0000-000000000000}");
 }
 int rdp_peers(struct plan_rdp_peer *) { return fake_rdp; }
 bool rdp_same(const struct plan_rdp_peer *, int na, const struct plan_rdp_peer *, int nb)
