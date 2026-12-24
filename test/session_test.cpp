@@ -256,9 +256,8 @@ void test_last_lines()
 	CHECK(logged("line 2999\n"));
 	CHECK(logged("reading the key failed\n"));
 	CHECK(logged("exited with code 3"));
-	// through uvpn_refusal(), which cleans it
 	CHECK(session.tunnel().died_why ==
-	      "refused: reading the key failed (uvpn stopped). See Show log.");
+	      "reading the key failed (uvpn stopped). See Show log.");
 }
 
 // Refused at start: its last two lines say why
@@ -267,7 +266,8 @@ void test_refuses()
 	connect("refuses");
 	CHECK(wait_state("disconnected", 5000) >= 0);
 	check_ended();
-	CHECK(session.tunnel().died_why.rfind("refused: config: bad option", 0) == 0);
+	CHECK(session.tunnel().died_why ==
+	      "line 3: bad option (uvpn stopped). See Show log.");
 }
 
 // The service stops with a tunnel up: shutdown() returns once it is gone

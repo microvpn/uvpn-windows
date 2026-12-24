@@ -92,7 +92,6 @@ std::wstring log_path() { return data_dir() + L"\\uvpn.log"; }
 bool valid_name(const std::string &n) { return !n.empty(); }
 std::vector<std::string> list_profiles() { return {}; }
 std::string check_profile(const std::string &) { return {}; }
-std::string uvpn_refusal(const std::string &out) { return "refused: " + out; }
 
 std::wstring profile_path(const std::string &name)
 {
