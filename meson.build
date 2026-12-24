@@ -95,7 +95,7 @@ phost_dep = dependency('uvpn-phost')
 executable('uvpn-service',
   'service/main.cpp', 'service/control.c', 'service/tunnel.c', 'service/svclog.c', 'service/output.c', 'service/refusal.c', 'service/peers.c',
   'service/launch.c',
-  'service/pipe.cpp', 'service/answer.cpp', 'service/caller.c', 'service/profiles.c', 'service/eventlog.c', 'service/sd.c', 'service/profile_check.c',
+  'service/pipe.cpp', 'service/answer.c', 'service/text.c', 'service/caller.c', 'service/profiles.c', 'service/eventlog.c', 'service/sd.c', 'service/profile_check.c',
   'service/setup.cpp', 'service/netcfg.c', 'service/plan.c',
   'service/nrpt.c', 'service/helper.c', 'service/msg.c', 'service/wfp.c', 'service/netwatch.c',
   'service/winerr.c', 'service/channel.c',
@@ -191,7 +191,7 @@ pipe_test_args = win_args + ['-DPIPE_SDDL=L"D:P(A;;GA;;;OW)"',
                              '-DUVPN_PIPE_NAME=L"\\\\.\\pipe\\uvpn-pipe-test"', '-DDATA_DIR=L"' +
                              (meson.current_build_dir() / 'pipe-test-data').replace('\\', '/') + '"']
 test('pipe', executable('uvpn-pipe-test',
-  'test/pipe_test.cpp', 'service/pipe.cpp', 'service/answer.cpp', 'service/caller.c',
+  'test/pipe_test.cpp', 'service/pipe.cpp', 'service/answer.c', 'service/text.c', 'service/caller.c',
   'service/token.c', 'service/profiles.c', 'service/profile_check.c', 'service/eventlog.c',
   'service/sd.c', 'service/winerr.c',
   include_directories : [common_inc, include_directories('service')],
