@@ -220,11 +220,13 @@ void test_restart()
 	order(0, "exit 3");
 	CHECK(logged("it exited with code 3; started again in 1 s"));
 	CHECK(status("account") == "starting");
+	CHECK(press("sign-out") == ""); // while it is gone: not for the next one
 	int ms = wait_for(10000, [] { return started() == 2; });
 	CHECK(ms >= 500);
 	CHECK(hears(1, "ev=tunnel|state=down|owner=none|"));
 	order(1, "say op=tunnel-up|id=1||TWO");
 	CHECK(hears(1, "id=1|status=error|errno=EPERM|"));
+	CHECK(!has(heard(1), "ev=user"));
 	order(1, "exit 0");
 	CHECK(logged("it exited with code 0; started again in 2 s"));
 	ms = wait_for(10000, [] { return started() == 3; });
