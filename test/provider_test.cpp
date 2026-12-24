@@ -13,6 +13,8 @@
 #include <string>
 #include <thread>
 
+#include "caller.h"
+#include "proto.h"
 #include "provider.h"
 #include "provider_child.h"
 #include "provider_fakes.h"
@@ -32,20 +34,21 @@ int g_failed;
 
 const Caller ANN{"ANN", false}, BOB{"BOB", false};
 
-Providers &g_providers = *new Providers(nullptr);
+struct provider *g_provider = provider_new(nullptr);
 
 // What the GUI does; a press's refusal, or ""
 std::string press(const char *action, const Caller &c = ANN)
 {
-	proto::Msg r = g_providers.press(action, c);
-	return r.get("ok") == "1" ? "" : "refused: " + r.get("error");
+	char err[CONTROL_ERR];
+	return provider_press(g_provider, action, c.who(), err, sizeof(err)) ? ""
+									   : std::string("refused: ") + err;
 }
 
 std::string status(const char *field, const Caller &c = ANN)
 {
-	proto::Msg m;
-	g_providers.status(c, m);
-	return m.get(field);
+	char text[PROVIDER_STATUS];
+	provider_status(g_provider, c.who(), text, sizeof(text));
+	return proto::Msg::decode(text).get(field);
 }
 
 // @cond within @ms: how long it took, or -1
@@ -91,7 +94,7 @@ bool starts(int n, int ms = 10000)
 void start()
 {
 	fake_seat(1, "ANN");
-	g_providers.start();
+	provider_start(g_provider);
 	CHECK(starts(1));
 	order(0, "say op=account-set|id=in|state=signed-in|user=ann|");
 	CHECK(logged("op=account-set"));
@@ -112,7 +115,7 @@ void start_with_tunnel()
 void test_start()
 {
 	fake_seat(1, "ANN");
-	g_providers.start();
+	provider_start(g_provider);
 	CHECK(starts(1) && user_of(0) == "ANN");
 	CHECK(hears(0, "ev=tunnel|state=down|owner=none|"));
 	CHECK(status("managed") == "1" && status("managed", BOB) == "other");
@@ -123,12 +126,12 @@ void test_none()
 {
 	fake_registered = false;
 	fake_seat(1, "ANN");
-	g_providers.start();
+	provider_start(g_provider);
 	Sleep(700);
 	CHECK(started() == 0 && status("managed") == "");
 	CHECK(press("disconnect") == "");
 	CHECK(asked() == "disconnect\n");
-	g_providers.shutdown();
+	provider_shutdown(g_provider);
 }
 
 void test_tunnel_up()
@@ -170,7 +173,8 @@ void test_replace_stuck()
 	CHECK(asked() == "connect ONE\ndisconnect\n");
 }
 
-// A disconnect during a start, or before it: no tunnel is left
+// A disconnect during a start, or before it: no tunnel is left.  (During it,
+// the fake's own lock makes the press wait, as control.c's does)
 void test_cancel()
 {
 	start();
@@ -211,6 +215,53 @@ void test_presses()
 	CHECK(press("sign-in", BOB) == "refused: another user has this VPN");
 }
 
+// A press while it is being started again is for the new one
+void test_press_in_start()
+{
+	start();
+	fake_launch_ms = 700;
+	order(0, "exit 0");
+	CHECK(wait_for(10000, [] { return fake_launching.load(); }) >= 0);
+	CHECK(press("sign-out") == "");
+	CHECK(started() == 1);
+	CHECK(starts(2) && hears(1, "ev=user|action=sign-out|"));
+}
+
+// A profile it gave before it exited is still started
+void test_exits_with_profile()
+{
+	start_with_tunnel();
+	fake_slow_stop = true;
+	order(0, "say op=tunnel-up|id=2||TWO");
+	CHECK(asks("connect ONE\ndisconnect\n"));
+	order(0, "exit 0");
+	CHECK(logged("it exited with code 0"));
+	tunnel_stopped();
+	CHECK(asks("connect ONE\ndisconnect\nconnect TWO\n"));
+}
+
+// Another's tunnel is not the provider's to replace or stop
+void test_other_tunnel()
+{
+	start();
+	tunnel_of("BOB");
+	CHECK(hears(0, "ev=tunnel|state=up|owner=other|"));
+	order(0, "say op=tunnel-up|id=1||ONE");
+	CHECK(hears(0, "id=1|status=error|errno=EBUSY|"));
+	order(0, "say op=tunnel-down|id=2|reason=suspended|");
+	CHECK(hears(0, "id=2|status=error|errno=EBUSY|"));
+	CHECK(asked() == "" && tunnel_state() == "up");
+}
+
+// A message over the size: ended, and started again
+void test_too_large()
+{
+	start();
+	order(0, "big 1100000");
+	CHECK(wait_for(10000, [] { return !runs(0); }) >= 0);
+	CHECK(starts(2));
+}
+
 // It exits: started again, later each time; the user's hold stays
 void test_restart()
 {
@@ -222,7 +273,7 @@ void test_restart()
 	CHECK(status("account") == "starting");
 	CHECK(press("sign-out") == ""); // while it is gone: not for the next one
 	int ms = wait_for(10000, [] { return started() == 2; });
-	CHECK(ms >= 500);
+	CHECK(ms >= 900);
 	CHECK(hears(1, "ev=tunnel|state=down|owner=none|"));
 	order(1, "say op=tunnel-up|id=1||TWO");
 	CHECK(hears(1, "id=1|status=error|errno=EPERM|"));
@@ -230,7 +281,7 @@ void test_restart()
 	order(1, "exit 0");
 	CHECK(logged("it exited with code 0; started again in 2 s"));
 	ms = wait_for(10000, [] { return started() == 3; });
-	CHECK(ms >= 1500);
+	CHECK(ms >= 1900);
 }
 
 // ... and its tunnel keeps running meanwhile
@@ -266,6 +317,8 @@ void test_never_reads()
 		deaf = logged("it does not read: nothing more is sent to it", 50);
 	}
 	CHECK(deaf);
+	order(0, "say op=tunnel-up|id=1||ONE"); // still served
+	CHECK(asks("connect ONE\n"));
 	ULONGLONG t0 = GetTickCount64();
 	CHECK(press("sign-out") == "");
 	CHECK(GetTickCount64() - t0 < 500);
@@ -285,7 +338,7 @@ void test_floods()
 	CHECK(GetTickCount64() - t0 < 500);
 	CHECK(hears(0, "ev=user|action=sign-out|", 3000));
 	t0 = GetTickCount64();
-	g_providers.shutdown();
+	provider_shutdown(g_provider);
 	CHECK(GetTickCount64() - t0 < 7000 && !runs(0));
 }
 
@@ -297,15 +350,16 @@ void test_user_change()
 	start_with_tunnel();
 	fake_program("");
 	fake_seat(2, "BOB");
-	g_providers.session_change();
+	provider_session_change(g_provider);
 	CHECK(starts(2) && user_of(1) == "BOB");
 	CHECK(asked() == "connect ONE\ndisconnect\n");
 	CHECK(status("managed") == "other" && status("managed", BOB) == "1");
 	CHECK(hears(0, "ev=shutdown|"));
 	order(0, "say op=tunnel-up|id=9||TWO");
 	CHECK(hears(0, "id=9|status=error|errno=ESHUTDOWN|"));
+	Sleep(3000);
 	CHECK(runs(0));
-	CHECK(wait_for(6500, [] { return !runs(0); }) >= 0);
+	CHECK(wait_for(3500, [] { return !runs(0); }) >= 0);
 	CHECK(runs(1) && asked() == "connect ONE\ndisconnect\n");
 }
 
@@ -315,15 +369,16 @@ void test_user_change_twice()
 	fake_program("stays");
 	start();
 	fake_seat(2, "BOB");
-	g_providers.session_change();
+	provider_session_change(g_provider);
 	CHECK(starts(2));
 	fake_seat(3, "CAROL");
-	g_providers.session_change();
+	provider_session_change(g_provider);
 	CHECK(starts(3) && user_of(2) == "CAROL");
+	CHECK(wait_for(1500, [] { return !runs(0); }) >= 0 && runs(1)); // no more time
 	CHECK(wait_for(7000, [] { return !runs(0) && !runs(1); }) >= 0);
 	CHECK(runs(2));
 	fake_seat(0, ""); // nobody
-	g_providers.session_change();
+	provider_session_change(g_provider);
 	CHECK(wait_for(7000, [] { return !runs(2); }) >= 0);
 	CHECK(started() == 3 && status("managed") == "unavailable");
 }
@@ -345,6 +400,22 @@ void test_disk()
 	CHECK(hears(0, "id=10|status=ok|", 1000) && fake_disk_reads == 1);
 }
 
+// ... and the user changes meanwhile: the answer is nobody's
+void test_disk_user_change()
+{
+	fake_disk_ms = 1000;
+	start();
+	order(0, "say op=disk-encryption|id=7|");
+	CHECK(logged("op=disk-encryption"));
+	fake_seat(2, "BOB");
+	provider_session_change(g_provider);
+	CHECK(starts(2));
+	Sleep(1500);
+	CHECK(!has(heard(0), "id=7|") && !has(heard(1), "id=7|"));
+	order(1, "say op=disk-encryption|id=8|");
+	CHECK(hears(1, "id=8|status=ok|"));
+}
+
 // Its tunnel ended by itself: it is told why
 void test_tunnel_died()
 {
@@ -358,7 +429,7 @@ void test_shutdown()
 {
 	fake_program("stays");
 	start_with_tunnel();
-	std::thread stop([] { g_providers.shutdown(); });
+	std::thread stop([] { provider_shutdown(g_provider); });
 	CHECK(asks("connect ONE\ndisconnect\n", 700));
 	CHECK(hears(0, "ev=shutdown|"));
 	ULONGLONG t0 = GetTickCount64();
@@ -378,6 +449,11 @@ const struct {
 	{"replace-stuck", test_replace_stuck},
 	{"cancel", test_cancel},
 	{"presses", test_presses},
+	{"press-in-start", test_press_in_start},
+	{"exits-with-profile", test_exits_with_profile},
+	{"other-tunnel", test_other_tunnel},
+	{"too-large", test_too_large},
+	{"disk-user-change", test_disk_user_change},
 	{"restart", test_restart},
 	{"restart-keeps-tunnel", test_restart_keeps_tunnel},
 	{"closes-channel", test_closes_channel},

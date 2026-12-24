@@ -74,7 +74,7 @@ Msg remove_profile(const std::string &name, struct control *control)
 	return proto::ok();
 }
 
-Msg status(const Caller &c, struct control *control, Providers &providers)
+Msg status(const Caller &c, struct control *control, struct provider *provider)
 {
 	char *text = control_status(control, c.who());
 	if (!text)
@@ -85,7 +85,10 @@ Msg status(const Caller &c, struct control *control, Providers &providers)
 	free(text);
 	for (auto &p : list_profiles())
 		m.set("profile", p);
-	providers.status(c, m); // managed mode's, for a provider's user
+	char managed[PROVIDER_STATUS]; // managed mode's, for a provider's user
+	provider_status(provider, c.who(), managed, sizeof(managed));
+	for (auto &f : Msg::decode(managed).fields)
+		m.fields.push_back(f);
 	return m;
 }
 
@@ -119,26 +122,33 @@ Msg cr_response(const std::string &text, const Caller &c, struct control *contro
 		       : proto::error(err);
 }
 
-Msg handle(const Msg &req, const Caller &c, struct control *control, Providers &providers)
+Msg press(struct provider *provider, const std::string &action, const Caller &c)
+{
+	char err[CONTROL_ERR];
+	return provider_press(provider, action.c_str(), c.who(), err, sizeof(err)) ? proto::ok()
+										   : proto::error(err);
+}
+
+Msg handle(const Msg &req, const Caller &c, struct control *control, struct provider *provider)
 {
 	std::string cmd = req.get("cmd");
 	if (cmd == "hello")
 		return proto::ok().set("version", std::to_string(proto::VERSION));
 	if (cmd == "status")
-		return status(c, control, providers);
+		return status(c, control, provider);
 	if (cmd == "log")
 		return log(strtoull(req.get("since").c_str(), nullptr, 10),
 			   strtoul(req.get("wait").c_str(), nullptr, 10), c, control);
 	// managed mode (uvpn's docs/GUI-CONTRACT.md): connect with no name is
 	// the provider's tunnel
-	if (cmd == "connect" && req.get("name").empty() && providers.has(c))
-		return providers.press("connect", c);
+	if (cmd == "connect" && req.get("name").empty() && provider_has(provider, c.who()))
+		return press(provider, "connect", c);
 	if (cmd == "connect")
 		return connect(req.get("name"), c, control);
 	if (cmd == "disconnect")
-		return providers.disconnect(c); // the tunnel, and managed mode's
+		return press(provider, "disconnect", c); // the tunnel, and managed mode's
 	if (cmd == "sign-in" || cmd == "cancel" || cmd == "sign-out" || cmd == "remove-device")
-		return providers.press(cmd, c);
+		return press(provider, cmd, c);
 	if (cmd == "cr-response")
 		return cr_response(req.get("text"), c, control);
 	if ((cmd == "add" || cmd == "remove") && !c.manager)
@@ -170,7 +180,7 @@ BOOL pipe_io(HANDLE pipe, bool write, void *buf, DWORD len, DWORD *n)
 	return ok;
 }
 
-void serve_client(HANDLE pipe, struct control *control, Providers &providers)
+void serve_client(HANDLE pipe, struct control *control, struct provider *provider)
 {
 	std::string req;
 	char buf[16384];
@@ -184,7 +194,7 @@ void serve_client(HANDLE pipe, struct control *control, Providers &providers)
 		if (ok) {
 			// a client can be impersonated once we have read from it
 			Caller c = identify(pipe);
-			std::string reply = handle(Msg::decode(req), c, control, providers).encode();
+			std::string reply = handle(Msg::decode(req), c, control, provider).encode();
 			if (reply.size() > proto::MAX_MSG)
 				reply = proto::error("reply too large").encode();
 			DWORD w;
@@ -201,7 +211,7 @@ void serve_client(HANDLE pipe, struct control *control, Providers &providers)
 
 } // namespace
 
-bool serve(HANDLE quit, struct control *control, Providers &providers)
+bool serve(HANDLE quit, struct control *control, struct provider *provider)
 {
 	Sd sd(SDDL_PIPE);
 	if (!sd.valid()) {
@@ -257,7 +267,7 @@ bool serve(HANDLE quit, struct control *control, Providers &providers)
 			CloseHandle(pipe);
 			continue;
 		}
-		std::thread(serve_client, pipe, control, std::ref(providers)).detach();
+		std::thread(serve_client, pipe, control, provider).detach();
 	}
 	CloseHandle(ov.hEvent);
 	return true;

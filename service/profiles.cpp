@@ -42,6 +42,11 @@ void event_log(WORD type, const std::wstring &msg)
 	DeregisterEventSource(src);
 }
 
+void event_log_error(const char *text)
+{
+	event_log(EVENTLOG_ERROR_TYPE, util::widen(text));
+}
+
 namespace {
 
 // Is @d a directory of ours: a real one (no junction or link) owned by

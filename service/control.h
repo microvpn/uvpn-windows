@@ -71,7 +71,7 @@ char *control_status(struct control *ctl, struct who c);
 /* svclog_read(), for @c */
 char *control_log(struct control *ctl, uint64_t since, DWORD wait_ms, struct who c,
 		  uint64_t *next, uint64_t *epoch);
-/* A line of the provider's (provider.cpp), for its user @sid: in the log as
+/* A line of the provider's (provider_run.c), for its user @sid: in the log as
  * "provider: ...", and carried over into the next tunnel's */
 void control_provider_line(struct control *ctl, const char *line, const char *sid);
 

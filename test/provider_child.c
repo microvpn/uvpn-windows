@@ -5,6 +5,7 @@
  *
  *	say MESSAGE	send it to the service ("|" is a line break)
  *	flood N MESSAGE	send it N times
+ *	big N		send one message of N bytes
  *	close		close the channel, and stay
  *	exit CODE
  *
@@ -86,6 +87,8 @@ int provider_child(HANDLE channel, const char *how)
 			say(line + 4, 1);
 		else if (!strncmp(line, "flood ", 6))
 			say((msg = strchr(line + 6, ' ')) + 1, atoi(line + 6));
+		else if (!strncmp(line, "big ", 4))
+			transfer(true, calloc(1, atoi(line + 4)), atoi(line + 4));
 		else if (!strcmp(line, "close"))
 			CloseHandle(chan);
 		else if (!strncmp(line, "exit ", 5))

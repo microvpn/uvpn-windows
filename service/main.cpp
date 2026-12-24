@@ -44,7 +44,7 @@ using util::narrow;
 namespace {
 
 HANDLE g_quit; // manual-reset: the service is stopping
-Providers *g_providers; // set while the service runs
+struct provider *g_provider; // set while the service runs
 
 // ---------------------------------------------------------------------
 // Service plumbing
@@ -68,8 +68,8 @@ DWORD WINAPI on_control(DWORD code, DWORD, LPVOID, LPVOID)
 {
 	// a user signed in or out: their provider
 	if (code == SERVICE_CONTROL_SESSIONCHANGE) {
-		if (g_providers)
-			g_providers->session_change();
+		if (g_provider)
+			provider_session_change(g_provider);
 		return NO_ERROR;
 	}
 	if (code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN) {
@@ -95,20 +95,22 @@ bool run()
 		return false;
 	control_init(control);
 	// likewise
-	Providers *providers = new Providers(control);
-	providers->start();
-	g_providers = providers;
+	struct provider *provider = provider_new(control);
+	if (!provider)
+		return false;
+	provider_start(provider);
+	g_provider = provider;
 	bool served = true;
 	std::thread server([&] {
-		served = serve(g_quit, control, *providers);
+		served = serve(g_quit, control, provider);
 		if (!served)
 			SetEvent(g_quit);
 	});
 	WaitForSingleObject(g_quit, INFINITE);
 	control_stop_waiting(control);
 	server.join();
-	g_providers = nullptr;
-	providers->shutdown();
+	g_provider = nullptr;
+	provider_shutdown(provider);
 	control_shutdown(control);
 	if (!served) {
 		event_log(EVENTLOG_ERROR_TYPE,

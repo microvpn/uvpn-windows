@@ -9,9 +9,9 @@
 #include <windows.h>
 
 struct control;
-class Providers;
+struct provider;
 
 // Serve clients, one thread each, until @quit is set.  False if the pipe
 // is someone else's (made before the service's first instance): the GUI
 // must not be served by it, nor the service run on without one.
-bool serve(HANDLE quit, struct control *control, Providers &providers);
+bool serve(HANDLE quit, struct control *control, struct provider *provider);

@@ -23,6 +23,9 @@ bool profile_find(const char *name, wchar_t *path, size_t len);
 // check_profile() of the @n bytes at @text: false with the reason in @err
 bool profile_check(const char *text, size_t n, char *err, size_t errlen);
 
+// An error for the Application event log, for what cannot go in our log
+void event_log_error(const char *text);
+
 #ifdef __cplusplus
 }
 
