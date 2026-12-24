@@ -74,11 +74,14 @@ static bool read_message(HANDLE pipe, HANDLE event, struct text *req)
 
 static void write_message(HANDLE pipe, HANDLE event, const struct text *reply)
 {
-	OVERLAPPED ov = {.hEvent = event};
+	OVERLAPPED ov = {.hEvent = event}, gone = {.hEvent = event};
+	char none;
 	DWORD n;
 
 	finish_io(pipe, &ov, WriteFile(pipe, reply->s, (DWORD)reply->len, NULL, &ov), &n);
-	FlushFileBuffers(pipe);
+	/* hanging up drops what it has not read: wait for it to hang up first,
+	 * which ends this read, but not for ever as FlushFileBuffers() would */
+	finish_io(pipe, &gone, ReadFile(pipe, &none, 1, NULL, &gone), &n);
 }
 
 static DWORD WINAPI client_run(void *arg)
