@@ -351,7 +351,7 @@ void Providers::send(const P &p, const std::string &msg, unsigned launch)
 
 void Providers::note(const P &p, const std::string &line)
 {
-	session_.provider_line(line, p->sid);
+	control_provider_line(control_, line.c_str(), p->sid.c_str());
 }
 
 void Providers::end_reader(const P &p)
@@ -369,10 +369,13 @@ bool Providers::live_locked(const P &p, unsigned launch) const
 // The tunnel as phost sees it, for @p
 struct ph_tunnel Providers::tunnel_locked(const P &p)
 {
-	Session::Tunnel t = session_.tunnel();
+	struct tunnel_info t;
+	control_tunnel(control_, &t);
 	struct ph_tunnel r = {};
-	r.state = t.state == "connected" ? PH_UP : t.state == "connecting" ? PH_CONNECTING : PH_DOWN;
-	r.owner = t.state == "disconnected"		 ? PH_NOBODY
+	r.state = t.state == TUNNEL_CONNECTED	 ? PH_UP
+		  : t.state == TUNNEL_CONNECTING ? PH_CONNECTING
+						  : PH_DOWN;
+	r.owner = t.state == TUNNEL_DISCONNECTED		 ? PH_NOBODY
 		  : t.managed && t.owner == p->sid ? PH_SELF
 						   : PH_OTHER;
 	r.starting = p->starting || p->next;
@@ -479,7 +482,7 @@ void Providers::cancel_locked(const P &p)
 {
 	p->next.reset();
 	p->give_up = true;
-	session_.disconnect_managed(p->sid);
+	control_disconnect_managed(control_, p->sid.c_str());
 }
 
 // The worker: the newest profile in the current provider's slot, started;
@@ -500,13 +503,15 @@ void Providers::work()
 		std::string why;
 		// given up on: a cancel, a newer profile, the user gone, the service stopping
 		while (p == current_ && !quitting_ && !p->give_up && !p->next) {
-			Session::Tunnel t = session_.tunnel();
-			if (t.state == "disconnected") {
-				Msg r = session_.connect_managed(profile, p->sid);
-				if (r.ok())
+			struct tunnel_info t;
+			control_tunnel(control_, &t);
+			if (t.state == TUNNEL_DISCONNECTED) {
+				char err[CONTROL_ERR];
+				if (control_connect_managed(control_, profile.data(), profile.size(),
+							    p->sid.c_str(), err, sizeof(err)))
 					ph_tunnel_up(&p->host);
 				else
-					why = r.get("error");
+					why = err;
 				break;
 			}
 			if (!(t.managed && t.owner == p->sid)) {
@@ -518,8 +523,8 @@ void Providers::work()
 				break;
 			}
 			// its own, still there: stopped, and waited for
-			if (t.state != "disconnecting")
-				session_.disconnect_managed(p->sid);
+			if (t.state != TUNNEL_DISCONNECTING)
+				control_disconnect_managed(control_, p->sid.c_str());
 			l.unlock();
 			Sleep(100);
 			l.lock();
@@ -591,7 +596,8 @@ void Providers::watch()
 			// a start under way is not the provider's to see: the
 			// worker tells a failure, and the next tick the outcome
 			struct ph_tunnel t = tunnel_locked(p);
-			Session::Tunnel st = session_.tunnel();
+			struct tunnel_info st;
+			control_tunnel(control_, &st);
 			if (t.owner == PH_SELF)
 				self_epoch_ = st.epoch;
 			// a tunnel that came and went between two ticks is a change too
@@ -602,7 +608,7 @@ void Providers::watch()
 				// its tunnel ended by itself: the GUI says why
 				if (st.died && st.died == self_epoch_ && t.owner == PH_NOBODY) {
 					self_epoch_ = 0;
-					ph_tunnel_failed(&p->host, &t, st.died_why.c_str(), &o.o);
+					ph_tunnel_failed(&p->host, &t, st.died_why, &o.o);
 				} else {
 					ph_event_tunnel(&t, &o.o);
 				}
@@ -644,8 +650,9 @@ void Providers::status(const Caller &c, Msg &m)
 	for (auto &f : Msg::decode(text(o.o)).fields)
 		m.fields.push_back(f);
 	// the user's own tunnel, managed or connected by hand, is theirs
-	Session::Tunnel t = session_.tunnel();
-	m.set("tunnel-owner", t.state == "disconnected" ? "none" : t.owner == c.sid ? "self" : "other");
+	struct tunnel_info t;
+	control_tunnel(control_, &t);
+	m.set("tunnel-owner", t.state == TUNNEL_DISCONNECTED ? "none" : t.owner == c.sid ? "self" : "other");
 }
 
 Msg Providers::press(const std::string &action, const Caller &c)
@@ -679,8 +686,11 @@ Msg Providers::press(const std::string &action, const Caller &c)
 
 Msg Providers::disconnect(const Caller &c)
 {
+	char err[CONTROL_ERR];
 	if (program_.empty())
-		return session_.disconnect(c);
+		return control_disconnect(control_, c.who(), nullptr, err, sizeof(err))
+			       ? proto::ok()
+			       : proto::error(err);
 	P p;
 	Msg r;
 	std::string ev;
@@ -688,11 +698,12 @@ Msg Providers::disconnect(const Caller &c)
 		std::lock_guard<std::mutex> l(mu_);
 		p = current_;
 		bool starting = p && (p->starting || p->next);
-		// what was stopped, decided under the session's lock
-		Session::Tunnel stopped;
-		r = session_.disconnect(c, &stopped);
+		// what was stopped, decided under the control's lock
+		struct tunnel_info stopped;
+		bool ok = control_disconnect(control_, c.who(), &stopped, err, sizeof(err));
+		r = ok ? proto::ok() : proto::error(err);
 		bool mine = p && p->sid == c.sid;
-		bool its = p && r.ok() && !stopped.state.empty() && stopped.managed &&
+		bool its = p && ok && stopped.state != TUNNEL_DISCONNECTED && stopped.managed &&
 			   stopped.owner == p->sid;
 		// the provider's user, or a manager stopping its tunnel; another
 		// user's own tunnel is none of its business

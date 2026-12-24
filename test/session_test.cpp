@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Tests for the session (session.h): how a tunnel starts and, above all,
+// Tests for the session (control.h): how a tunnel starts and, above all,
 // each way it ends, with a stand-in for uvpn (session_child.c) and for the
 // network (session_fakes.cpp).  "uvpn-session-test NAME" runs one test;
 // "meson test" runs each as a process of its own, at the same time.
@@ -15,8 +15,10 @@
 #include <string>
 #include <thread>
 
+#include "caller.h"
 #include "profiles.h"
-#include "session.h"
+#include "proto.h"
+#include "control.h"
 #include "session_child.h"
 
 namespace {
@@ -34,11 +36,55 @@ int g_failed;
 
 const Caller USER{"S-1-5-21-1", false}, OTHER{"S-1-5-21-2", false};
 
-// The session under test.  Never destroyed, as in the service
-Session &session = *new Session();
+// The session under test, as pipe.cpp and provider.cpp use it
+struct {
+	struct control *s = control_new();
+	char err[CONTROL_ERR];
 
-std::string state() { return session.tunnel().state; }
-std::string log_text() { return session.log(0, 0, USER).body; }
+	proto::Msg result(bool ok) { return ok ? proto::ok() : proto::error(err); }
+	proto::Msg connect(const std::string &name, const Caller &c)
+	{
+		return result(control_connect(s, name.c_str(), c.who(), err, sizeof(err)));
+	}
+	proto::Msg connect_managed(const std::string &text, const std::string &sid)
+	{
+		return result(control_connect_managed(s, text.data(), text.size(), sid.c_str(), err,
+						      sizeof(err)));
+	}
+	proto::Msg disconnect(const Caller &c)
+	{
+		return result(control_disconnect(s, c.who(), nullptr, err, sizeof(err)));
+	}
+	proto::Msg cr_response(const std::string &text, const Caller &c)
+	{
+		return result(control_cr_response(s, text.data(), text.size(), c.who(), err,
+						  sizeof(err)));
+	}
+	proto::Msg status(const Caller &c)
+	{
+		char *text = control_status(s, c.who());
+		proto::Msg m = proto::Msg::decode(text);
+		free(text);
+		return m;
+	}
+	std::string log(const Caller &c)
+	{
+		uint64_t next, epoch;
+		char *text = control_log(s, 0, 0, c.who(), &next, &epoch);
+		std::string t = text;
+		free(text);
+		return t;
+	}
+	tunnel_info tunnel()
+	{
+		tunnel_info t;
+		control_tunnel(s, &t);
+		return t;
+	}
+} session;
+
+std::string state() { return session.status(USER).get("state"); }
+std::string log_text() { return session.log(USER); }
 bool logged(const char *text) { return log_text().find(text) != std::string::npos; }
 
 // @cond within @ms: how long it took, or -1
@@ -82,7 +128,7 @@ void check_ended()
 // the reason
 bool died_unexpectedly()
 {
-	return session.tunnel().died_why.rfind("uvpn stopped unexpectedly", 0) == 0;
+	return std::string(session.tunnel().died_why).rfind("uvpn stopped unexpectedly", 0) == 0;
 }
 
 void test_disconnect()
@@ -90,7 +136,7 @@ void test_disconnect()
 	connect("polite");
 	CHECK(wait_state("connected", 5000) >= 0);
 	CHECK(!session.disconnect(OTHER).ok()); // not theirs
-	CHECK(session.log(0, 0, OTHER).body.empty());
+	CHECK(session.log(OTHER).empty());
 	CHECK(state() == "connected");
 	CHECK(session.disconnect(USER).ok());
 	CHECK(wait_state("disconnected", 5000) >= 0);
@@ -256,7 +302,7 @@ void test_last_lines()
 	CHECK(logged("line 2999\n"));
 	CHECK(logged("reading the key failed\n"));
 	CHECK(logged("exited with code 3"));
-	CHECK(session.tunnel().died_why ==
+	CHECK(std::string(session.tunnel().died_why) ==
 	      "reading the key failed (uvpn stopped). See Show log.");
 }
 
@@ -266,18 +312,18 @@ void test_refuses()
 	connect("refuses");
 	CHECK(wait_state("disconnected", 5000) >= 0);
 	check_ended();
-	CHECK(session.tunnel().died_why ==
+	CHECK(std::string(session.tunnel().died_why) ==
 	      "line 3: bad option (uvpn stopped). See Show log.");
 }
 
 // The service stops with a tunnel up: shutdown() returns once it is gone
 void test_shutdown()
 {
-	session.init();
+	control_init(session.s);
 	connect("polite");
 	CHECK(wait_state("connected", 5000) >= 0);
-	session.stop_waiting();
-	session.shutdown();
+	control_stop_waiting(session.s);
+	control_shutdown(session.s);
 	check_ended();
 	CHECK(logged("goodbye"));
 }
@@ -285,7 +331,7 @@ void test_shutdown()
 // No tunnel starts once the service is stopping
 void test_connect_while_stopping()
 {
-	session.stop_waiting();
+	control_stop_waiting(session.s);
 	std::ofstream(profile_path("polite")) << "polite";
 	CHECK(!session.connect("polite", USER).ok());
 	CHECK(fake_begun == 0);

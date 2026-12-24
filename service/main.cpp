@@ -15,7 +15,7 @@
 // It keeps profiles (uvpn configs) in %ProgramData%\uvpn\config
 // (profiles.cpp), serves the pipe protocol in common/proto.h (pipe.cpp),
 // and runs one uvpn.exe at a time on the adapter --install created
-// (session.cpp).  uvpn runs without privileges (launch.cpp) and asks the
+// (tunnel.c).  uvpn runs without privileges (launch.c) and asks the
 // service, over a channel of its own, for what needs them (helper.cpp, and
 // docs/PRIVSEP.md in uvpn).
 
@@ -34,7 +34,7 @@
 #include "profiles.h"
 #include "proto.h"
 #include "provider.h"
-#include "session.h"
+#include "control.h"
 #include "setup.h"
 #include "util.h"
 
@@ -64,7 +64,7 @@ void report(DWORD state, DWORD wait_hint = 0)
 	SetServiceStatus(g_status_h, &g_status);
 }
 
-DWORD WINAPI control(DWORD code, DWORD, LPVOID, LPVOID)
+DWORD WINAPI on_control(DWORD code, DWORD, LPVOID, LPVOID)
 {
 	// a user signed in or out: their provider
 	if (code == SERVICE_CONTROL_SESSIONCHANGE) {
@@ -73,7 +73,7 @@ DWORD WINAPI control(DWORD code, DWORD, LPVOID, LPVOID)
 		return NO_ERROR;
 	}
 	if (code == SERVICE_CONTROL_STOP || code == SERVICE_CONTROL_SHUTDOWN) {
-		report(SERVICE_STOP_PENDING, Session::STOP_WAIT_MS + 5000);
+		report(SERVICE_STOP_PENDING, TUNNEL_STOP_MS + 5000);
 		SetEvent(g_quit);
 		return NO_ERROR;
 	}
@@ -90,24 +90,26 @@ bool run()
 		return false;
 	}
 	// never destroyed: detached threads may use it until the process ends
-	Session *session = new Session();
-	session->init();
+	struct control *control = control_new();
+	if (!control)
+		return false;
+	control_init(control);
 	// likewise
-	Providers *providers = new Providers(*session);
+	Providers *providers = new Providers(control);
 	providers->start();
 	g_providers = providers;
 	bool served = true;
 	std::thread server([&] {
-		served = serve(g_quit, *session, *providers);
+		served = serve(g_quit, control, *providers);
 		if (!served)
 			SetEvent(g_quit);
 	});
 	WaitForSingleObject(g_quit, INFINITE);
-	session->stop_waiting();
+	control_stop_waiting(control);
 	server.join();
 	g_providers = nullptr;
 	providers->shutdown();
-	session->shutdown();
+	control_shutdown(control);
 	if (!served) {
 		event_log(EVENTLOG_ERROR_TYPE,
 			  std::wstring(L"uvpn-service: ") + proto::PIPE_NAME +
@@ -119,7 +121,7 @@ bool run()
 
 void WINAPI service_main(DWORD, LPWSTR *)
 {
-	g_status_h = RegisterServiceCtrlHandlerExW(setup::SERVICE_NAME, control, nullptr);
+	g_status_h = RegisterServiceCtrlHandlerExW(setup::SERVICE_NAME, on_control, nullptr);
 	if (!g_status_h)
 		return;
 	report(SERVICE_START_PENDING, 5000);

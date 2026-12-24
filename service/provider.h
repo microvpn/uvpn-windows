@@ -14,7 +14,7 @@
 // a channel it inherits (--helper HANDLE).  What it may ask, what the
 // user's presses do, the account and the GUI's fields are phost's
 // (uvpn's phost/phost.h); this is the rest: the process, the channel, the
-// user's session, and the tunnel through the session.  The GUI of
+// user's session, and the tunnel through the control.  The GUI of
 // its user sees it in the status and steers it with the commands of
 // GUI-CONTRACT.md; any other user's GUI sees that it is someone else's.
 //
@@ -33,8 +33,8 @@
 // worker to give up, and stops the tunnel: all under mu_, so it comes
 // before a start, or after and stops it.
 //
-// Locking: mu_, then a provider's write, then the session's lock: never
-// the other way.  The session never calls in.  Nothing is sent to the
+// Locking: mu_, then a provider's write, then the control's lock: never
+// the other way.  The control never calls in.  Nothing is sent to the
 // provider with mu_ held.
 #pragma once
 
@@ -52,11 +52,11 @@
 #include "disk.h"
 #include "phost.h"
 #include "proto.h"
-#include "session.h"
+#include "control.h"
 
 class Providers {
 public:
-	explicit Providers(Session &s) : session_(s) {}
+	explicit Providers(struct control *ctl) : control_(ctl) {}
 
 	// Service start: the provider for the user seat.h picks, and the watcher
 	void start();
@@ -75,7 +75,7 @@ public:
 	// The GUI's press for @c: sign-in, cancel, sign-out, remove-device,
 	// connect (phost's ph_press)
 	proto::Msg press(const std::string &action, const Caller &c);
-	// The GUI's disconnect, for every caller: the session's, and for the
+	// The GUI's disconnect, for every caller: the tunnel's, and for the
 	// provider's user also a start not made yet; the provider is told
 	// when its tunnel was the one stopped
 	proto::Msg disconnect(const Caller &c);
@@ -119,14 +119,14 @@ private:
 	// to the provider's channel; with @launch, only if it is that start's;
 	// nothing if it is gone or deaf
 	void send(const P &p, const std::string &text, unsigned launch = 0);
-	// A line of @p's flow, in the log for its user (Session::provider_line)
+	// A line of @p's flow, in the log for its user (control_provider_line())
 	void note(const P &p, const std::string &line);
 	// the old start's pending read ends: its reader goes
 	void end_reader(const P &p);
 	struct ph_tunnel tunnel_locked(const P &p);
 	bool mine_locked(const Caller &c) const;
 
-	Session &session_;
+	struct control *control_;
 	std::mutex mu_;
 	std::condition_variable work_; // a profile in a slot, or quitting
 	P current_; // the user's of the session seat.h picks, or none
@@ -136,7 +136,7 @@ private:
 	std::wstring program_; // as registered when the service started
 	// the watcher's own
 	std::string last_tunnel_;
-	uint64_t self_epoch_ = 0; // the session's epoch of the provider's tunnel, while it was up
+	uint64_t self_epoch_ = 0; // the epoch of the provider's tunnel, while it was up
 	// last, so that it goes first: its thread's answers use the rest
 	Disk disk_;
 };
