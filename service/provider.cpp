@@ -25,17 +25,6 @@ constexpr DWORD SHUTDOWN_MS = 5000;  // to exit, after ev=shutdown
 constexpr uint64_t BACKOFF_MAX = 60000;
 constexpr uint64_t REPLACE_MS = 30000; // for the old tunnel to go, in a replace
 
-// HKLM\SOFTWARE\uvpn Provider: the program, or ""
-std::wstring registered()
-{
-	wchar_t buf[MAX_PATH];
-	DWORD len = sizeof(buf);
-	if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\uvpn", L"Provider", RRF_RT_REG_SZ, nullptr,
-			 buf, &len) != ERROR_SUCCESS)
-		return {};
-	return buf;
-}
-
 // A message as one line for the log (ph_summary)
 std::string summary(const std::string &msg)
 {
@@ -95,9 +84,10 @@ Providers::Provider::Provider()
 
 void Providers::start()
 {
-	program_ = registered();
-	if (program_.empty())
+	wchar_t program[MAX_PATH];
+	if (!provider_program(program))
 		return; // vanilla: nothing to start, nothing to watch
+	program_ = program;
 	quit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 	change_ = CreateEventW(nullptr, FALSE, TRUE, nullptr); // set: look at the sessions now
 	watcher_ = std::thread(&Providers::watch, this);

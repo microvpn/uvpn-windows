@@ -27,6 +27,10 @@ struct provider_proc {
 	DWORD pid;
 };
 
+/* The provider's program as registered (HKLM\SOFTWARE\uvpn, Provider), at
+ * most MAX_PATH; false, and "", if there is none */
+bool provider_program(wchar_t program[MAX_PATH]);
+
 /* Start @program for the user @sid in Windows session @session.  False with
  * the reason in @err; "" if that user is no longer there */
 bool provider_launch(const wchar_t *program, DWORD session, const char *sid,
