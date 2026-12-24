@@ -164,3 +164,5 @@ void launch_resume(struct uvpn_proc *u)
 	CloseHandle(u->thread);
 	u->thread = nullptr;
 }
+
+void launch_abandon(struct uvpn_proc *) {}

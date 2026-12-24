@@ -44,6 +44,9 @@ bool launch(const wchar_t *path, struct uvpn_proc *u, char *err, size_t errlen);
 /* Let it run */
 void launch_resume(struct uvpn_proc *u);
 
+/* Not wanted after all: end it, close everything */
+void launch_abandon(struct uvpn_proc *u);
+
 #ifdef __cplusplus
 }
 #endif
