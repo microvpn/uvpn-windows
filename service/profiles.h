@@ -12,6 +12,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 
+#define MAX_PROFILE (256 * 1024)
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -21,7 +23,7 @@ void data_file(const wchar_t *name, wchar_t *path, size_t len);
 // The profile @name's file; false if there is no such profile
 bool profile_find(const char *name, wchar_t *path, size_t len);
 // Are the @n bytes at @text a profile the service may give uvpn?  False with
-// the reason in @err
+// the reason in @err (profile_check.c)
 bool profile_check(const char *text, size_t n, char *err, size_t errlen);
 
 // An error for the Application event log, for what cannot go in our log
@@ -32,8 +34,6 @@ void event_log_error(const char *text);
 
 #include <string>
 #include <vector>
-
-constexpr size_t MAX_PROFILE = 256 * 1024;
 
 std::wstring data_dir();   // %ProgramData%\uvpn
 std::wstring config_dir(); // its config, the profiles
