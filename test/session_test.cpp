@@ -124,6 +124,29 @@ void test_ignores_stop()
 	CHECK(session.tunnel().died == 0);
 }
 
+// A server's question goes to the owner, their answer to uvpn; an empty one too
+void test_asks()
+{
+	auto asked = [] { return session.status(USER).get("auth-challenge") == "code?"; };
+	connect("asks");
+	CHECK(wait_for(5000, asked) >= 0);
+	CHECK(session.status(OTHER).get("auth").empty());
+	CHECK(!session.cr_response("1", OTHER).ok());
+	CHECK(!session.cr_response("1\nev=shutdown", USER).ok());
+	CHECK(!session.cr_response(std::string("1\0", 2), USER).ok());
+	CHECK(!session.cr_response(std::string(512, '1'), USER).ok());
+	const std::string longest(511, '1');
+	CHECK(session.cr_response(longest, USER).ok());
+	CHECK(wait_for(5000, [&] { return logged(("got ev=cr-response|text=" + longest + "|\n").c_str()); }) >= 0);
+	CHECK(wait_for(5000, asked) >= 0);
+	CHECK(session.cr_response("", USER).ok());
+	CHECK(wait_for(2000, [] { return logged("got ev=cr-response|text=|\n"); }) >= 0);
+	CHECK(!session.cr_response("1", USER).ok()); // nothing asked now
+	CHECK(session.disconnect(USER).ok());
+	CHECK(wait_state("disconnected", 5000) >= 0);
+	check_ended();
+}
+
 // It asks without end: a stop and its deadline are not held up
 void test_floods()
 {
@@ -183,8 +206,8 @@ void test_slow_net_set()
 	CHECK(wait_for(1000, [] { return logged("asked for a net-set"); }) >= 0);
 	CHECK(fake_applying);
 	t0 = GetTickCount64();
-	session.status(USER);
-	printf("status during a slow net-set took %llu ms\n", GetTickCount64() - t0);
+	session.status(USER); // nor does the status
+	CHECK(GetTickCount64() - t0 < 500 && fake_applying);
 	CHECK(wait_state("connected", 5000) >= 0);
 	CHECK(logged("network settings took"));
 	CHECK(session.disconnect(USER).ok());
@@ -198,10 +221,29 @@ void test_cancel_in_net_set()
 	fake_apply_ms = 2000;
 	connect("net-set");
 	CHECK(wait_for(5000, [] { return fake_applying.load(); }) >= 0);
+	ULONGLONG t0 = GetTickCount64();
 	CHECK(session.disconnect(USER).ok());
+	CHECK(state() == "disconnecting"); // seen at once
+	CHECK(GetTickCount64() - t0 < 500 && fake_applying);
+	CHECK(!session.connect("net-set", USER).ok());
 	CHECK(wait_state("disconnected", 6000) >= 0);
 	CHECK(!fake_applying); // the network is never undone under it
 	check_ended();
+}
+
+// It ended by itself: a disconnect while that is cleaned up changes nothing
+void test_disconnect_after_crash()
+{
+	fake_end_ms = 1000;
+	connect("crashes");
+	CHECK(wait_for(5000, [] { return fake_ended == 1; }) >= 0);
+	CHECK(state() == "connected");
+	CHECK(session.disconnect(USER).ok());
+	CHECK(state() == "disconnecting");
+	CHECK(wait_state("disconnected", 5000) >= 0);
+	check_ended();
+	CHECK(session.tunnel().died != 0);
+	CHECK(died_unexpectedly());
 }
 
 // All it said is in the log, the last line too, and why it ended
@@ -272,12 +314,14 @@ const struct {
 	{"disconnect", test_disconnect},
 	{"cancel", test_cancel},
 	{"ignores-stop", test_ignores_stop},
+	{"asks", test_asks},
 	{"floods", test_floods},
 	{"closes-channel", test_closes_channel},
 	{"stop-without-channel", test_stop_without_channel},
 	{"never-reads", test_never_reads},
 	{"slow-net-set", test_slow_net_set},
 	{"cancel-in-net-set", test_cancel_in_net_set},
+	{"disconnect-after-crash", test_disconnect_after_crash},
 	{"last-lines", test_last_lines},
 	{"refuses", test_refuses},
 	{"reconnect", test_reconnect},

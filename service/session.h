@@ -7,9 +7,8 @@
 // connect() starts uvpn (launch.c) and two threads that last as long
 // as it: one takes its output into the log (output.c), and the watcher
 // serves its requests (helper.c), waits for it to exit and then ends the
-// session: that is the only place one ends.  Each
-// session has an epoch; a thread of an older one finds it changed and does
-// nothing.  Everything but the output is done under mu_.
+// session: that is the only place one ends.  The
+// other threads only leave it requests (disconnect(), cr_response()).
 
 #pragma once
 
@@ -101,49 +100,68 @@ private:
 	proto::Msg stop(const Caller &c, const std::string *managed_sid, Tunnel *stopped);
 	// Start uvpn on the profile at @path, named @label, for @sid
 	proto::Msg start_locked(const std::string &label, const std::wstring &path,
-				const std::string &sid);
+				const std::string &sid, bool managed);
 	// May @c see and steer the session (the current one, or the last)?
 	bool may_locked(const Caller &c) const;
 	// A line of the service's, "uvpn-service: ...", in the tunnel's log
 	void say(const std::string &line) { svclog_add(&log_, nullptr, line.c_str()); }
-	void log_slow_locked(uint64_t ms);
-	void notice_locked(const struct msg &m);
+	void notice(const struct msg &m);
 	void update_state_locked();
-	void send_locked(const std::string &msg);
-	void end_locked();
+
+	// the watcher, and what only it calls
+	void watcher();
+	void end();
+	std::string why_it_ended(DWORD code);
+	void take_requests();
+	void send(const std::string &msg);
+	void net_set_done(ULONGLONG t0);
 	// the servers' host routes follow the network
 	void network_changed();
-
-	void watcher(HANDLE proc, uint64_t epoch);
 	void look_at_rdp();
-	void kill_after(DWORD ms);
+	void kill_by(ULONGLONG at);
 	void read_next();
 	void serve();
 	void channel_closed(DWORD e);
 
-	std::mutex mu_;
-	bool stopping_ = false;      // stop_waiting()
-	State state_ = State::disconnected;
-	std::string active_; // the profile
-	std::string owner_;  // the SID of the user who connected the last session
-	bool managed_ = false; // a provider's tunnel
-	// uvpn, while a session lasts.  uvpn_.chan is NULL once it closed
-	uvpn_proc uvpn_ = {};
-	output out_ = {}; // what it prints; read once the watcher has finished it
-	peers peers_ = {};                // and the sign-in one waits for
-	ULONGLONG kill_at_ = 0; // when uvpn is killed if it still runs; 0: not
-	HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // that changed
-	HANDLE net_changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // netwatch's
-	// the watcher's: the Remote Desktop peers it saw last
-	plan_rdp_peer rdp_[PLAN_MAX_RDP];
-	int nrdp_ = 0;
-	// and uvpn's requests: the one being read, and what handles them
-	OVERLAPPED read_ = {0, 0, {}, CreateEventW(nullptr, TRUE, FALSE, nullptr)};
-	std::vector<char> request_ = std::vector<char>(CHANNEL_MAX);
-	std::unique_ptr<helper> helper_{new helper}; // large
-	unsigned refused_ = 0; // of them, this session
-	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
 	svclog log_; // has a lock of its own
+	netwatch watch_;
+	HANDLE net_changed_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // it sets this
+	HANDLE wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // a request is there
+
+	// Shared: under mu_, which nobody holds while the network is changed or
+	// uvpn is sent something
+	std::mutex mu_;
+	bool stopping_ = false; // stop_waiting()
+	State state_ = State::disconnected;
+	std::string active_;   // the profile
+	std::string owner_;    // the SID of the user who connected the last session
+	bool managed_ = false; // a provider's tunnel
+	uint64_t epoch_ = first_epoch();
+	peers peers_ = {};          // and the sign-in one waits for
+	bool dns_block_ = false;    // other DNS is blocked
+	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
+	uint64_t died_ = 0;         // Tunnel::died
+	std::string died_why_;
+	// requests, for the watcher: to stop uvpn, asking it to or at once, and
+	// the answer to a sign-in's challenge
+	enum class Stop { no, ask, kill } stop_ = Stop::no;
+	ULONGLONG stop_asked_ = 0;
+	bool answered_ = false;
+	std::string answer_;
+
+	// The watcher's alone, while a tunnel lasts
+	uvpn_proc uvpn_ = {};   // its chan is NULL once that closed
+	output out_ = {};       // what uvpn prints
+	netcfg net_;            // what is set up for it
+	bool stop_taken_ = false; // it was asked to stop: it did not die by itself
+	ULONGLONG kill_at_ = 0; // when it is killed if it still runs; 0: not
+	OVERLAPPED read_ = {0, 0, {}, CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+	std::vector<char> request_ = std::vector<char>(CHANNEL_MAX); // being read
+	std::unique_ptr<helper> helper_{new helper}; // handles it; large
+	unsigned refused_ = 0;                       // requests, of this tunnel
+	plan_rdp_peer rdp_[PLAN_MAX_RDP];            // the Remote Desktop peers, last seen
+	int nrdp_ = 0;
+
 	// starts from the clock, so a restarted service never repeats an
 	// epoch a client saw: the log view starts over on a new one
 	static uint64_t first_epoch()
@@ -152,10 +170,4 @@ private:
 		GetSystemTimeAsFileTime(&ft);
 		return (uint64_t)ft.dwHighDateTime << 32 | ft.dwLowDateTime;
 	}
-	uint64_t died_ = 0; // Tunnel::died
-	std::string died_why_;
-	uint64_t epoch_ = first_epoch();
-	// used with mu_ held, as is all of netcfg
-	netcfg net_;
-	netwatch watch_;
 };

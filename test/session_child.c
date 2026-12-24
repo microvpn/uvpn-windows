@@ -104,6 +104,25 @@ int session_child(HANDLE channel, const char *scenario)
 		for (;;) /* until its replies fill the channel */
 			send_msg("op=hello\nid=3\nversion=3\n");
 	}
+	if (!strcmp(scenario, "crashes")) {
+		peer_up();
+		return 5;
+	}
+	if (!strcmp(scenario, "asks")) {
+		char msg[4096];
+
+		request("op=hello\nid=1\nversion=3\n");
+		for (int i = 0; i < 2; i++) { /* two questions */
+			request("op=notice-auth-pending\nid=2\nname=a\ntimeout=60\n"
+				"challenge=code?\necho=0\n");
+			read_msg(msg, sizeof(msg));
+			for (char *c = msg; *c; c++)
+				*c = *c == '\n' ? '|' : *c;
+			printf("got %s\n", msg);
+			fflush(stdout);
+		}
+		Sleep(INFINITE);
+	}
 	if (!strcmp(scenario, "floods")) {
 		peer_up();
 		for (;;) /* and never looks for the stop */
