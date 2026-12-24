@@ -154,6 +154,9 @@ void test_slow_net_set()
 	ULONGLONG t0 = GetTickCount64();
 	CHECK(logged("connecting net-set")); // the log does not wait for it
 	CHECK(GetTickCount64() - t0 < 1000 && fake_applying);
+	// nor does what uvpn prints meanwhile
+	CHECK(wait_for(1000, [] { return logged("asked for a net-set"); }) >= 0);
+	CHECK(fake_applying);
 	t0 = GetTickCount64();
 	session.status(USER);
 	printf("status during a slow net-set took %llu ms\n", GetTickCount64() - t0);

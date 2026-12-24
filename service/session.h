@@ -5,17 +5,16 @@
 // Author: Lev Stipakov <lev@lestisoftware.fi>
 //
 // connect() starts uvpn (launch.c) and three threads that last as long
-// as it: the reader takes its output into the log, the channel thread
+// as it: one takes its output into the log (output.c), the channel thread
 // serves its requests (helper.c), and the watcher waits for it to exit
 // and then ends the session: that is the only place one ends.  Each
 // session has an epoch; a thread of an older one finds it changed and does
-// nothing.  Everything is done under mu_.
+// nothing.  Everything but the output is done under mu_.
 
 #pragma once
 
 #include <windows.h>
 
-#include <condition_variable>
 #include <map>
 #include <mutex>
 #include <set>
@@ -27,6 +26,7 @@
 #include "msg.h"
 #include "netcfg.h"
 #include "netwatch.h"
+#include "output.h"
 #include "peers.h"
 #include "proto.h"
 #include "svclog.h"
@@ -105,7 +105,6 @@ private:
 	bool may_locked(const Caller &c) const;
 	// A line of the service's, "uvpn-service: ...", in the tunnel's log
 	void say(const std::string &line) { svclog_add(&log_, nullptr, line.c_str()); }
-	void uvpn_line_locked(std::string line);
 	void log_slow_locked(uint64_t ms);
 	void notice_locked(const struct msg &m);
 	void update_state_locked();
@@ -115,11 +114,9 @@ private:
 	void network_changed();
 
 	void channel(HANDLE chan, uint64_t epoch);
-	void reader(HANDLE rd, uint64_t epoch);
 	void watcher(HANDLE proc, uint64_t epoch);
 
 	std::mutex mu_;
-	std::condition_variable cv_; // out_done_ changed
 	bool stopping_ = false;      // stop_waiting()
 	State state_ = State::disconnected;
 	std::string active_; // the profile
@@ -128,9 +125,7 @@ private:
 	// uvpn, while a session lasts.  uvpn_.chan is the channel thread's to
 	// close: it is cleared here when that thread is done with it.
 	uvpn_proc uvpn_ = {};
-	uint64_t out_done_ = 0; // the epoch whose output the reader has taken in full
-	ULONGLONG started_ = 0;           // when uvpn was let run
-	bool first_line_ = false;         // and it has said something since
+	output out_ = {}; // what it prints; read once the watcher has finished it
 	peers peers_ = {};                // and the sign-in one waits for
 	uint64_t connected_at_ = 0; // GetTickCount64() when it got connected
 	svclog log_; // has a lock of its own
@@ -144,9 +139,6 @@ private:
 	}
 	uint64_t died_ = 0; // Tunnel::died
 	std::string died_why_;
-	// uvpn's last line that says something failed, for why it ended
-	std::string last_problem_;
-	std::string last_lines_; // uvpn's last two lines: why it ended by itself
 	uint64_t epoch_ = first_epoch();
 	unsigned refused_ = 0;    // uvpn's requests refused this session
 	// used with mu_ held, as is all of netcfg
