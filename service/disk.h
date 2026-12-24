@@ -1,86 +1,68 @@
-// SPDX-License-Identifier: MPL-2.0
-// uvpn-service: each fixed volume's disk encryption (BitLocker), read for
-// the provider (uvpn's docs/PROVIDER.md, op=disk-encryption), which runs
-// as the user and cannot read it itself.
-//
-// Copyright (C) 2026 OpenVPN Inc.
-// Author: Lev Stipakov <lev@lestisoftware.fi>
-//
-// The facts as WMI gives them (Win32_EncryptableVolume), never a verdict.
-// One read at a time, from Disk's own thread, never under a caller's lock;
-// an answer is kept CACHE_MS, so that a provider asking often does not
-// make the service read often.  A read takes at most TIMEOUT_MS, then is
-// ETIMEDOUT.
+/* SPDX-License-Identifier: MPL-2.0 */
+/*
+ * uvpn-service: each fixed volume's disk encryption (BitLocker), read for
+ * the provider (uvpn's docs/PROVIDER.md, op=disk-encryption), which runs
+ * as the user and cannot read it itself
+ *
+ * Copyright (C) 2026 OpenVPN Inc.
+ * Author: Lev Stipakov <lev@lestisoftware.fi>
+ *
+ * The facts as WMI gives them (Win32_EncryptableVolume), never a verdict.
+ * A read can take seconds, so it has a thread of its own, one at a time; its
+ * answer is kept DISK_KEEP_MS, so that a provider asking often does not make
+ * the service read often.
+ */
+#ifndef UVPN_DISK_H
+#define UVPN_DISK_H
 
-#pragma once
-
+#include <stdbool.h>
 #include <windows.h>
 
-#include <condition_variable>
-#include <functional>
-#include <mutex>
-#include <optional>
-#include <string>
-#include <thread>
-#include <vector>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-struct Volume {
-	std::string name; // C:, or the volume's path when it has no letter
-	bool system = false; // the volume Windows boots from
-	unsigned protection = 0, conversion = 0; // ProtectionStatus, ConversionStatus
-	std::string error; // not read: a code (locked, unreadable); "" if read
+#define DISK_TIMEOUT_MS 10000 /* a read takes at most this, then is ETIMEDOUT */
+#define DISK_KEEP_MS	10000
+#define DISK_VOLUMES	65 /* one more than phost passes on: it says so */
+
+struct disk_volume {
+	char name[260]; /* C:, or the volume's path when it has no letter */
+	bool system;	/* the volume Windows boots from */
+	unsigned protection, conversion; /* ProtectionStatus, ConversionStatus */
+	char error[16]; /* not read: a code (locked, unreadable); "" if read */
 };
 
-struct DiskRead {
-	std::string err; // ENOTSUP (no BitLocker), ETIMEDOUT, EIO; "" if read
-	std::vector<Volume> volumes;
+struct disk_answer {
+	char err[16]; /* ENOTSUP (no BitLocker), ETIMEDOUT, EIO; "" if read */
+	int n;
+	struct disk_volume v[DISK_VOLUMES];
 };
 
-// One Win32_EncryptableVolume as WMI gave it, UTF-8; what it left out unset
-struct VolumeRow {
-	std::string letter, device;
-	std::optional<unsigned> type; // VolumeType: 0 the system's, 1 fixed, 2 removable
-	std::optional<unsigned> protection, conversion;
-	bool locked = false; // GetLockStatus said so
+typedef void (*disk_read_fn)(struct disk_answer *a, DWORD timeout_ms);
+
+/* The read itself, with WMI (disk_wmi.cpp) */
+void disk_read_wmi(struct disk_answer *a, DWORD timeout_ms);
+
+/* It must outlive a read under way: it is never freed */
+struct disk {
+	HANDLE done; /* set when there is an answer to an ask */
+	/* the rest is disk.c's */
+	SRWLOCK lock;
+	disk_read_fn read;
+	bool reading, have;
+	ULONGLONG at; /* when the last answer came */
+	struct disk_answer last;
 };
 
-// @r as a volume; none for a removable one
-std::optional<Volume> volume_of(const VolumeRow &r);
+void disk_init(struct disk *d, disk_read_fn read);
+/* Ask: d->done is set once disk_last() has the answer, at once if the last
+ * one is recent.  Asks during a read get its answer, all of them together */
+void disk_ask(struct disk *d);
+void disk_last(struct disk *d, struct disk_answer *a);
 
-// The read itself, with WMI: at most @timeout_ms
-DiskRead wmi_read(DWORD timeout_ms);
+#ifdef __cplusplus
+}
+#endif
 
-class Disk {
-public:
-	using Read = std::function<DiskRead(DWORD timeout_ms)>;
-	using Done = std::function<void(const DiskRead &)>;
-
-	static constexpr DWORD TIMEOUT_MS = 10000;
-	static constexpr DWORD CACHE_MS = 10000;
-
-	explicit Disk(Read read = wmi_read, DWORD cache_ms = CACHE_MS, DWORD timeout_ms = TIMEOUT_MS)
-		: read_(std::move(read)), cache_ms_(cache_ms), timeout_ms_(timeout_ms)
-	{
-	}
-	~Disk() { stop(); }
-
-	// @done is called with the answer, from Disk's thread: the last one if
-	// it is recent, else a new read's (one read for all who ask meanwhile)
-	void ask(Done done);
-	// No more answers; waits for a read under way
-	void stop();
-
-private:
-	void run();
-
-	Read read_;
-	DWORD cache_ms_, timeout_ms_;
-	std::mutex mu_;
-	std::condition_variable cv_;
-	std::vector<Done> waiting_;
-	bool quit_ = false;
-	bool have_ = false;
-	DiskRead last_;
-	ULONGLONG last_at_ = 0;
-	std::thread thread_;
-};
+#endif /* UVPN_DISK_H */
