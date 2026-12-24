@@ -21,6 +21,7 @@ namespace {
 
 constexpr DWORD PROVIDER_MAX = 1024 * 1024 + 4096; // a message: a profile, and its keys
 constexpr DWORD SEND_MS = 2000;
+constexpr size_t EVENTS_MAX = 32; // waiting for the watcher
 constexpr DWORD SHUTDOWN_MS = 5000;  // to exit, after ev=shutdown
 constexpr uint64_t BACKOFF_MAX = 60000;
 #ifndef PROVIDER_REPLACE_MS
@@ -91,6 +92,7 @@ void Providers::start()
 		return; // vanilla: nothing to start, nothing to watch
 	program_ = program;
 	quit_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+	wake_ = CreateEventW(nullptr, FALSE, FALSE, nullptr); // set: there are events to send
 	change_ = CreateEventW(nullptr, FALSE, TRUE, nullptr); // set: look at the sessions now
 	watcher_ = std::thread(&Providers::watch, this);
 	worker_ = std::thread(&Providers::work, this);
@@ -195,6 +197,7 @@ void Providers::launch_locked(const P &p)
 	p->started_at = now;
 	ph_restarted(&p->host);
 	last_tunnel_.clear(); // a new process hears where the tunnel stands
+	p->events.clear();    // and nothing meant for the last one
 	// made under mu_: how long the GUI's status may have waited for it
 	note(p, "started " + util::narrow(program_) + ", process " +
 			std::to_string(u.pid) + ", in " +
@@ -212,6 +215,7 @@ void Providers::launch_locked(const P &p)
 // @p is no longer current: told, then gone.  Without mu_
 void Providers::stop(const P &p)
 {
+	send_events(p); // the user's last presses: a sign-out, say
 	Out<> ev;
 	ph_event_shutdown(&ev.o);
 	send(p, text(ev.o));
@@ -254,6 +258,29 @@ void Providers::send(const P &p, const std::string &msg, unsigned launch)
 void Providers::note(const P &p, const std::string &line)
 {
 	control_provider_line(control_, line.c_str(), p->sid.c_str());
+}
+
+void Providers::tell_locked(const P &p, std::string event)
+{
+	if (event.empty())
+		return;
+	if (p->events.size() == EVENTS_MAX) {
+		note(p, "too many events for it: one is dropped");
+		return;
+	}
+	p->events.push_back(std::move(event));
+	SetEvent(wake_);
+}
+
+void Providers::send_events(const P &p)
+{
+	std::vector<std::string> events;
+	{
+		std::lock_guard<std::mutex> l(mu_);
+		events.swap(p->events);
+	}
+	for (auto &e : events)
+		send(p, e);
 }
 
 void Providers::end_reader(const P &p)
@@ -437,18 +464,15 @@ void Providers::work()
 		Out<> o;
 		struct ph_tunnel t = tunnel_locked(p);
 		ph_tunnel_failed(&p->host, &t, why.c_str(), &o.o);
-		std::string ev = text(o.o);
-		l.unlock();
-		send(p, ev);
-		l.lock();
+		tell_locked(p, text(o.o));
 	}
 }
 
 // Whose provider runs, its restarts and kills, the tunnel's changes
 void Providers::watch()
 {
-	HANDLE ev[] = {quit_, change_};
-	while (WaitForMultipleObjects(2, ev, FALSE, 500) != WAIT_OBJECT_0) {
+	HANDLE ev[] = {quit_, change_, wake_};
+	while (WaitForMultipleObjects(3, ev, FALSE, 500) != WAIT_OBJECT_0) {
 		// every tick, not only on a notice: one may come before we listen
 		follow_users();
 		P p;
@@ -477,7 +501,6 @@ void Providers::watch()
 		}
 		if (!p)
 			continue;
-		std::vector<std::string> events;
 		{
 			std::lock_guard<std::mutex> l(mu_);
 			// a sign-in that timed out: the provider stops it
@@ -487,13 +510,13 @@ void Providers::watch()
 				note(p, "no word from it on the sign-in in " +
 						std::to_string(PH_BUSY_MS / 60000) +
 						" minutes: signed out (timeout)");
-				events.push_back(text(o.o));
+				tell_locked(p, text(o.o));
 			}
 			// a read with no answer: ETIMEDOUT
 			if (late.o.len && !late.o.failed) {
 				note(p, "disk encryption: no answer in " +
 						std::to_string(PH_READ_MS / 1000) + " s (ETIMEDOUT)");
-				events.push_back(text(late.o));
+				tell_locked(p, text(late.o));
 			}
 			// a start under way is not the provider's to see: the
 			// worker tells a failure, and the next tick the outcome
@@ -514,11 +537,10 @@ void Providers::watch()
 				} else {
 					ph_event_tunnel(&t, &o.o);
 				}
-				events.push_back(text(o.o));
+				tell_locked(p, text(o.o));
 			}
 		}
-		for (auto &e : events)
-			send(p, e);
+		send_events(p);
 	}
 }
 
@@ -562,7 +584,7 @@ Msg Providers::press(const std::string &action, const Caller &c)
 	if (action == "disconnect")
 		return disconnect(c);
 	P p;
-	std::string ev, why;
+	std::string why;
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		if (program_.empty() || !mine_locked(c))
@@ -579,10 +601,8 @@ Msg Providers::press(const std::string &action, const Caller &c)
 		if (r.action == PH_STOP)
 			cancel_locked(p);
 		why = refusal(r.text);
-		ev = text(r.event);
+		tell_locked(p, text(r.event));
 	}
-	if (!ev.empty())
-		send(p, ev);
 	return why.empty() ? proto::ok() : proto::error(why);
 }
 
@@ -595,7 +615,6 @@ Msg Providers::disconnect(const Caller &c)
 			       : proto::error(err);
 	P p;
 	Msg r;
-	std::string ev;
 	{
 		std::lock_guard<std::mutex> l(mu_);
 		p = current_;
@@ -616,9 +635,7 @@ Msg Providers::disconnect(const Caller &c)
 		struct ph_reply pr;
 		ph_press(&p->host, "disconnect", &t, GetTickCount64(), &pr);
 		cancel_locked(p);
-		ev = text(pr.event);
+		tell_locked(p, text(pr.event));
 	}
-	if (!ev.empty())
-		send(p, ev);
 	return r;
 }

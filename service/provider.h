@@ -35,7 +35,8 @@
 //
 // Locking: mu_, then a provider's write, then the control's lock: never
 // the other way.  The control never calls in.  Nothing is sent to the
-// provider with mu_ held.
+// provider with mu_ held: what a press or a failed start has for it goes in
+// its events, which the watcher sends.
 #pragma once
 
 #include <windows.h>
@@ -47,6 +48,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "caller.h"
 #include "disk.h"
@@ -93,6 +95,7 @@ private:
 		bool starting = false; // the worker is on it
 		bool give_up = false;  // a cancel: the worker stops where it is
 		uint64_t started_at = 0, restart_at = 0, backoff = 0;
+		std::vector<std::string> events; // for it, in order: the watcher sends them
 		std::mutex write;     // guards chan, chan_launch; one message at a time
 		HANDLE chan = nullptr; // this start's channel, the reader's to close
 		unsigned chan_launch = 0; // whose: a launch number
@@ -121,6 +124,9 @@ private:
 	void send(const P &p, const std::string &text, unsigned launch = 0);
 	// A line of @p's flow, in the log for its user (control_provider_line())
 	void note(const P &p, const std::string &line);
+	// @event for the watcher to send, and the watcher sending them
+	void tell_locked(const P &p, std::string event);
+	void send_events(const P &p);
 	// the old start's pending read ends: its reader goes
 	void end_reader(const P &p);
 	struct ph_tunnel tunnel_locked(const P &p);
@@ -131,7 +137,7 @@ private:
 	std::condition_variable work_; // a profile in a slot, or quitting
 	P current_; // the user's of the session seat.h picks, or none
 	bool quitting_ = false;
-	HANDLE quit_ = nullptr, change_ = nullptr;
+	HANDLE quit_ = nullptr, change_ = nullptr, wake_ = nullptr;
 	std::thread watcher_, worker_;
 	std::wstring program_; // as registered when the service started
 	// the watcher's own
