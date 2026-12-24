@@ -95,7 +95,7 @@ phost_dep = dependency('uvpn-phost')
 executable('uvpn-service',
   'service/main.cpp', 'service/control.c', 'service/tunnel.c', 'service/svclog.c', 'service/output.c', 'service/refusal.c', 'service/peers.c',
   'service/launch.c',
-  'service/pipe.cpp', 'service/caller.c', 'service/profiles.c', 'service/eventlog.c', 'service/sd.c', 'service/profile_check.c',
+  'service/pipe.cpp', 'service/answer.cpp', 'service/caller.c', 'service/profiles.c', 'service/eventlog.c', 'service/sd.c', 'service/profile_check.c',
   'service/setup.cpp', 'service/netcfg.c', 'service/plan.c',
   'service/nrpt.c', 'service/helper.c', 'service/msg.c', 'service/wfp.c', 'service/netwatch.c',
   'service/winerr.c', 'service/channel.c',
