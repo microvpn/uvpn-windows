@@ -155,6 +155,21 @@ foreach t : ['disconnect', 'cancel', 'ignores-stop', 'closes-channel', 'never-re
   test('tunnel ' + t, tunnel_test, args : [t], timeout : 60)
 endforeach
 
+# The provider: its program, the tunnel it asks for and the user's presses,
+# with a stand-in for the program and for the tunnel
+provider_test = executable('uvpn-provider-test',
+  'test/provider_test.cpp', 'test/provider_fakes.cpp', 'test/provider_child.c',
+  'service/provider.cpp', 'service/disk.cpp', 'service/channel.c', 'service/winerr.c',
+  include_directories : [common_inc, include_directories('service')],
+  c_args              : win_args,
+  cpp_args            : win_args + ['-DPROVIDER_REPLACE_MS=1500'],
+  dependencies        : [cpp.find_library('advapi32'), cpp.find_library('wtsapi32'), phost_dep])
+foreach t : ['start', 'none', 'tunnel-up', 'replace', 'replace-stuck', 'cancel', 'presses',
+             'restart', 'restart-keeps-tunnel', 'closes-channel', 'never-reads', 'floods',
+             'user-change', 'user-change-twice', 'disk', 'tunnel-died', 'shutdown']
+  test('provider ' + t, provider_test, args : [t], timeout : 60)
+endforeach
+
 # The log "Show log" reads
 test('svclog', executable('uvpn-svclog-test',
   'test/svclog_test.c', 'service/svclog.c',

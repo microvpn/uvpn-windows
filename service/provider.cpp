@@ -23,7 +23,9 @@ constexpr DWORD PROVIDER_MAX = 1024 * 1024 + 4096; // a message: a profile, and 
 constexpr DWORD SEND_MS = 2000;
 constexpr DWORD SHUTDOWN_MS = 5000;  // to exit, after ev=shutdown
 constexpr uint64_t BACKOFF_MAX = 60000;
-constexpr uint64_t REPLACE_MS = 30000; // for the old tunnel to go, in a replace
+#ifndef PROVIDER_REPLACE_MS
+#define PROVIDER_REPLACE_MS 30000 // for the old tunnel to go, in a replace
+#endif
 
 // A message as one line for the log (ph_summary)
 std::string summary(const std::string &msg)
@@ -418,7 +420,7 @@ void Providers::work()
 				why = "another tunnel is up";
 				break;
 			}
-			if (GetTickCount64() - since > REPLACE_MS) {
+			if (GetTickCount64() - since > PROVIDER_REPLACE_MS) {
 				why = "the old tunnel did not stop";
 				break;
 			}
