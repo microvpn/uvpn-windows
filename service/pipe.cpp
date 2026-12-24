@@ -20,8 +20,10 @@
 namespace {
 
 // The pipe: SYSTEM, administrators, and interactive users, who may read
-// and write but not create instances.
-constexpr wchar_t SDDL_PIPE[] = L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019b;;;IU)";
+// and write but not create instances.  (The tests run as a plain user.)
+#ifndef PIPE_SDDL
+#define PIPE_SDDL L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x0012019b;;;IU)"
+#endif
 
 // Instances at once, each served on a thread of its own for up to 10 s (a
 // log with wait); a GUI uses two or three.  Windows refuses more (a client
@@ -82,7 +84,7 @@ void serve_client(HANDLE pipe, struct control *control, struct provider *provide
 bool serve(HANDLE quit, struct control *control, struct provider *provider)
 {
 	SECURITY_ATTRIBUTES sa; // kept: the pipe is made as long as the service runs
-	if (!sd_make(SDDL_PIPE, &sa)) {
+	if (!sd_make(PIPE_SDDL, &sa)) {
 		fprintf(stderr, "uvpn-service: the pipe's security descriptor: %s\n",
 			util::win_error(GetLastError()).c_str());
 		return false;
