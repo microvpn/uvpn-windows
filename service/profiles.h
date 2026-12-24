@@ -26,9 +26,6 @@ bool profile_find(const char *name, wchar_t *path, size_t len);
 // the reason in @err (profile_check.c)
 bool profile_check(const char *text, size_t n, char *err, size_t errlen);
 
-// An error for the Application event log, for what cannot go in our log
-void event_log_error(const char *text);
-
 #ifdef __cplusplus
 }
 
@@ -37,9 +34,6 @@ void event_log_error(const char *text);
 
 std::wstring data_dir();   // %ProgramData%\uvpn
 std::wstring config_dir(); // its config, the profiles
-
-// A line for the Application event log, for what cannot go in our log
-void event_log(WORD type, const std::wstring &msg);
 
 // Make data_dir() and config_dir() the service's own (see there).  False
 // if they cannot be.

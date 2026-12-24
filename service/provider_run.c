@@ -15,6 +15,7 @@
 #include <string.h>
 
 #include "channel.h"
+#include "eventlog.h"
 #include "profiles.h"
 #include "provider_launch.h"
 #include "seat.h"
@@ -126,7 +127,7 @@ static void launch_failed(struct provider *p, const char *why)
 	back_off(p, 0);
 	if (!why[0])
 		return; /* signed out meanwhile: follow_users() sees */
-	snprintf(text, sizeof(text), "uvpn-service: cannot start the provider %s: %s",
+	snprintf(text, sizeof(text), "cannot start the provider %s: %s",
 		 p->program_text, why);
 	event_log_error(text);
 	provider_note(p, p->login.sid, "cannot start it: %s; again in %llu s", why,

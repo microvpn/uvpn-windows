@@ -11,6 +11,7 @@
 
 #include <algorithm>
 
+#include "eventlog.h"
 #include "profiles.h"
 #include "sd.h"
 #include "util.h"
@@ -29,21 +30,6 @@ std::wstring data_dir()
 }
 
 std::wstring config_dir() { return data_dir() + L"\\config"; }
-
-void event_log(WORD type, const std::wstring &msg)
-{
-	HANDLE src = RegisterEventSourceW(nullptr, L"uvpn");
-	if (!src)
-		return;
-	const wchar_t *s = msg.c_str();
-	ReportEventW(src, type, 0, 0, nullptr, 1, 0, &s, nullptr);
-	DeregisterEventSource(src);
-}
-
-void event_log_error(const char *text)
-{
-	event_log(EVENTLOG_ERROR_TYPE, util::widen(text));
-}
 
 namespace {
 
@@ -79,8 +65,7 @@ bool make_dirs()
 	Sd sd(L"O:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
 	if (!sd.valid()) {
 		event_log(EVENTLOG_ERROR_TYPE,
-			  L"uvpn-service: the data folders' security descriptor: " +
-				  util::widen(util::win_error(GetLastError())));
+			  L"the data folders' security descriptor: error %lu", GetLastError());
 		return false;
 	}
 	for (const std::wstring &d : {data_dir(), config_dir()}) {
@@ -93,14 +78,12 @@ bool make_dirs()
 			// a junction or link moves as itself, not its target
 			if (!MoveFileExW(d.c_str(), aside.c_str(), 0)) {
 				event_log(EVENTLOG_ERROR_TYPE,
-					  L"uvpn-service: " + d +
-						  L" is not the service's and cannot be moved aside: " +
-						  util::widen(util::win_error(GetLastError())));
+					  L"%ls is not the service's and cannot be moved aside: error %lu",
+					  d.c_str(), GetLastError());
 				return false;
 			}
-			event_log(EVENTLOG_WARNING_TYPE, L"uvpn-service: " + d +
-								 L" was not the service's: moved to " +
-								 aside);
+			event_log(EVENTLOG_WARNING_TYPE, L"%ls was not the service's: moved to %ls",
+				  d.c_str(), aside.c_str());
 		}
 		CreateDirectoryW(d.c_str(), &sd.sa);
 		SetFileSecurityW(d.c_str(),
@@ -108,8 +91,7 @@ bool make_dirs()
 					 PROTECTED_DACL_SECURITY_INFORMATION,
 				 sd.sd);
 		if (!trusted_dir(d)) {
-			event_log(EVENTLOG_ERROR_TYPE, L"uvpn-service: cannot make " + d +
-							       L" the service's");
+			event_log(EVENTLOG_ERROR_TYPE, L"cannot make %ls the service's", d.c_str());
 			return false;
 		}
 	}

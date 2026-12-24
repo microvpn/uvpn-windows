@@ -23,6 +23,7 @@
 #include <string>
 #include <thread>
 
+#include "eventlog.h"
 #include "pipe.h"
 #include "profiles.h"
 #include "proto.h"
@@ -104,8 +105,8 @@ bool run()
 	control_shutdown(control);
 	if (!served) {
 		event_log(EVENTLOG_ERROR_TYPE,
-			  std::wstring(L"uvpn-service: ") + proto::PIPE_NAME +
-				  L" was made by another program before the service: stopping");
+			  L"%ls was made by another program before the service: stopping",
+			  proto::PIPE_NAME);
 		return false;
 	}
 	return true;
