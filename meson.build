@@ -147,7 +147,7 @@ session_test = executable('uvpn-session-test',
                          cpp.find_library('iphlpapi'), netset_dep])
 foreach t : ['disconnect', 'cancel', 'ignores-stop', 'closes-channel', 'never-reads',
              'slow-net-set', 'cancel-in-net-set', 'last-lines', 'refuses', 'shutdown',
-             'connect-while-stopping']
+             'connect-while-stopping', 'reconnect']
   test('session ' + t, session_test, args : [t], timeout : 60)
 endforeach
 

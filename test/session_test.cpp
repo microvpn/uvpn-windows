@@ -224,6 +224,22 @@ void test_connect_while_stopping()
 	CHECK(fake_begun == 0);
 }
 
+// One after another, each as soon as the last is gone: none ends another
+void test_reconnect()
+{
+	std::ofstream(profile_path("polite")) << "polite";
+	for (int i = 1; i <= 20; i++) {
+		CHECK(session.connect("polite", USER).ok());
+		CHECK(wait_state("connected", 5000) >= 0);
+		CHECK(!session.connect("polite", USER).ok());
+		CHECK(session.disconnect(USER).ok());
+		CHECK(session.disconnect(USER).ok()); // again: nothing more
+		CHECK(wait_state("disconnected", 5000) >= 0);
+		CHECK(fake_begun == i && fake_ended == i);
+		CHECK(session.tunnel().died == 0);
+	}
+}
+
 const struct {
 	const char *name;
 	void (*run)();
@@ -237,6 +253,7 @@ const struct {
 	{"cancel-in-net-set", test_cancel_in_net_set},
 	{"last-lines", test_last_lines},
 	{"refuses", test_refuses},
+	{"reconnect", test_reconnect},
 	{"shutdown", test_shutdown},
 	{"connect-while-stopping", test_connect_while_stopping},
 };
