@@ -9,9 +9,6 @@
  * the service, over the channel, for what needs privileges (helper.c, and
  * docs/PRIVSEP.md in uvpn).
  *
- * For testing the service alone, HKLM\SOFTWARE\uvpn HelperTest=1 starts
- * "uvpn-service --fake-uvpn" in uvpn's place.
- *
  * Copyright (C) 2026 OpenVPN Inc.
  * Author: Lev Stipakov <lev@lestisoftware.fi>
  */
