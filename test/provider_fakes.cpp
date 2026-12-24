@@ -16,6 +16,7 @@
 #include "channel.h"
 #include "control.h"
 #include "disk.h"
+#include "eventlog.h"
 #include "profiles.h"
 #include "provider_launch.h"
 #include "seat.h"
@@ -303,7 +304,7 @@ std::string provider_log()
 }
 
 // ---------------------------------------------------------------------
-// profiles.h, disk.h
+// profiles.h, eventlog.h, disk.h
 
 void event_log_error(const char *) {}
 bool profile_check(const char *text, size_t n, char *err, size_t errlen)
