@@ -437,7 +437,7 @@ static void start_tunnel(struct provider *p)
 		goto out; /* looked at again in REPLACE_LOOK_MS */
 	}
 
-	if (own)
+	if (own) /* and past its time */
 		snprintf(why, sizeof(why), "the old tunnel did not stop");
 	else if (t.state != TUNNEL_DISCONNECTED)
 		snprintf(why, sizeof(why), "another tunnel is up");
@@ -511,7 +511,7 @@ static void tick(struct provider *p)
 	if (!p->login.sid[0])
 		return;
 	if (!p->run->proc && p->notes.restart_at && GetTickCount64() >= p->notes.restart_at) {
-		send_events(p); /* to nobody: they are not for the new one */
+		send_events(p); /* no channel now: dropped, not for the new one */
 		launch(p);
 	}
 	AcquireSRWLockExclusive(&p->lock);
